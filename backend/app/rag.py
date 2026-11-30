@@ -1,0 +1,186 @@
+"""Document ingestion (PDF page-grounded chunks), retrieval, Gemini grounding with offline fallback."""
+import json
+import math
+import os
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Optional
+
+from .db import DATA_DIR, get_store, new_id
+
+DOC_DIR = DATA_DIR / "documents"
+DOC_TYPES = ["handbook", "policy", "placement_notice", "job_description", "syllabus", "circular", "study_material"]
+STOP = set("a an the is are of to in for on and or what how when where which who does do be by with from at as it this that can i my me your".split())
+
+
+def tokens(text: str) -> list[str]:
+    return [t for t in re.findall(r"[a-z0-9\.]+", text.lower()) if t not in STOP and len(t) > 1]
+
+
+def extract_pages(path: Path) -> list[str]:
+    if path.suffix.lower() == ".pdf":
+        from pypdf import PdfReader
+
+        return [(p.extract_text() or "") for p in PdfReader(str(path)).pages]
+    return [path.read_text(errors="ignore")]
+
+
+def chunk_pages(pages: list[str], size: int = 700) -> list[dict]:
+    chunks = []
+    for pno, text in enumerate(pages, start=1):
+        text = re.sub(r"\s+", " ", text).strip()
+        for i in range(0, len(text), size):
+            piece = text[i : i + size]
+            if piece:
+                chunks.append({"page": pno, "text": piece})
+    return chunks
+
+
+MAX_CHARS = 700_000  # keeps a document under Firestore's 1 MiB limit
+
+
+def ingest_file(path: Path, title: Optional[str] = None, doc_type: str = "study_material",
+                uploader: str = "system", audience: str = "all", doc_id: Optional[str] = None,
+                owner_id: Optional[str] = None, require_text: bool = False) -> dict:
+    store = get_store()
+    pages = extract_pages(path)
+    chunks = chunk_pages(pages)
+    if require_text and not chunks:
+        raise ValueError("no readable text")
+    kept, total, truncated = [], 0, False
+    for c in chunks:
+        total += len(c["text"])
+        if total > MAX_CHARS:
+            truncated = True
+            break
+        kept.append(c)
+    doc = {
+        "id": doc_id or new_id(),
+        "title": title or path.stem.replace("_", " "),
+        "doc_type": doc_type if doc_type in DOC_TYPES else "study_material",
+        "filename": path.name,
+        "uploader": uploader,
+        "audience": audience,  # all | student | teacher | private (owner only)
+        "owner_id": owner_id,
+        "pages": len(pages),
+        "truncated": truncated,
+        "chunks": kept,
+    }
+    store.set("documents", doc["id"], doc)
+    return doc
+
+
+def ingest_local_dir() -> int:
+    """Auto-index PDFs placed in data/documents/ that are not yet indexed."""
+    DOC_DIR.mkdir(parents=True, exist_ok=True)
+    store = get_store()
+    known = {d["filename"] for d in store.list("documents")}
+    n = 0
+    for p in sorted(DOC_DIR.glob("*.pdf")):
+        if p.name not in known:
+            ingest_file(p, doc_type="handbook")
+            n += 1
+    return n
+
+
+def visible(doc: dict, role: str, user_id: Optional[str] = None) -> bool:
+    """Private (personal) uploads are visible only to their owner and never feed the official chat."""
+    aud = doc.get("audience", "all")
+    if aud == "private":
+        return user_id is not None and doc.get("owner_id") == user_id
+    return aud in ("all", role)
+
+
+def public_doc(d: dict) -> dict:
+    return {k: v for k, v in d.items() if k != "chunks"}
+
+
+def retrieve(question: str, role: str, k: int = 4) -> list[dict]:
+    docs = [d for d in get_store().list("documents") if visible(d, role)]
+    q = tokens(question)
+    if not q:
+        return []
+    corpus = [(d, c) for d in docs for c in d["chunks"]]
+    if not corpus:
+        return []
+    df = Counter()
+    toks = []
+    for _, c in corpus:
+        t = tokens(c["text"])
+        toks.append(t)
+        df.update(set(t))
+    N = len(corpus)
+    avg = sum(len(t) for t in toks) / N or 1
+    scored = []
+    for (d, c), t in zip(corpus, toks):
+        tf = Counter(t)
+        s = 0.0
+        for w in q:
+            if w in tf:
+                idf = math.log(1 + (N - df[w] + 0.5) / (df[w] + 0.5))
+                s += idf * tf[w] * 2.2 / (tf[w] + 1.2 * (0.25 + 0.75 * len(t) / avg))
+        if s > 0:
+            scored.append((s, d, c))
+    scored.sort(key=lambda x: -x[0])
+    return [{"score": s, "doc_id": d["id"], "title": d["title"], "page": c["page"], "text": c["text"]}
+            for s, d, c in scored[:k]]
+
+
+def _gemini(prompt: str) -> Optional[str]:
+    key = os.getenv("GEMINI_API_KEY")
+    if not key:
+        return None
+    try:
+        import google.generativeai as genai
+
+        genai.configure(api_key=key)
+        model = genai.GenerativeModel(os.getenv("GEMINI_MODEL", "gemini-1.5-flash"))
+        return model.generate_content(prompt).text
+    except Exception:
+        return None
+
+
+def gemini_json(prompt: str):
+    out = _gemini(prompt)
+    if not out:
+        return None
+    m = re.search(r"(\{.*\}|\[.*\])", out, re.S)
+    try:
+        return json.loads(m.group(1)) if m else None
+    except Exception:
+        return None
+
+
+def answer(question: str, role: str) -> dict:
+    hits = retrieve(question, role)
+    if not hits:
+        return {"answer": "I couldn't find this in the official university documents, so I can't answer reliably. "
+                          "Please check with the administration office.",
+                "grounded": False, "sources": [], "followups": ["Show available documents", "Placement eligibility rules"]}
+    ctx = "\n\n".join(f"[{h['title']} - Page {h['page']}] {h['text']}" for h in hits)
+    prompt = ("Answer ONLY from the context below. If the context lacks the answer, say you don't know. "
+              "Be concise.\n\nCONTEXT:\n" + ctx + f"\n\nQUESTION: {question}")
+    text = _gemini(prompt)
+    if not text:  # offline extractive fallback
+        best = hits[0]
+        sents = re.split(r"(?<=[.!?])\s+", best["text"])
+        qs = set(tokens(question))
+        ranked = sorted(sents, key=lambda s: -len(qs & set(tokens(s))))
+        text = " ".join(ranked[:2]).strip()
+    seen, sources = set(), []
+    for h in hits[:3]:
+        key = (h["doc_id"], h["page"])
+        if key not in seen:
+            seen.add(key)
+            sources.append({"doc_id": h["doc_id"], "title": h["title"], "page": h["page"]})
+    return {"answer": text, "grounded": True, "sources": sources, "followups": followups(question)}
+
+
+def followups(question: str) -> list[str]:
+    q = question.lower()
+    if "cgpa" in q or "placement" in q:
+        return ["Backlog rules", "Eligible branches"]
+    if "fee" in q or "exam" in q:
+        return ["Important deadlines", "Late fee policy"]
+    return ["Related policies", "Important deadlines"]

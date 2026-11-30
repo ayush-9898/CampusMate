@@ -1,0 +1,125 @@
+﻿# ====================================================================
+# Firebase & Secret Credentials (CRITICAL - DO NOT COMMIT TO GIT)
+# ====================================================================
+*serviceAccount*.json
+*service_account*.json
+serviceAccountKey.json
+serviceAccount.json
+google-services.json
+**/google-services.json
+credentials.json
+client_secret*.json
+
+# ====================================================================
+# Environment & Secret Configuration Files
+# ====================================================================
+.env
+.env.*
+*.env
+!.env.example
+
+# ====================================================================
+# Python & Virtual Environments
+# ====================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+ENV/
+env.bak/
+venv.bak/
+backend/venv/
+backend/env/
+backend/.venv/
+backend/.env.example
+
+# Python test & coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+
+# Backend local runtime data & uploaded files
+backend/data/
+**/data/store.json
+**/data/avatars/
+**/data/uploads/
+**/data/documents/*.pdf
+**/data/*.tmp
+
+# ====================================================================
+# Android & Gradle
+# ====================================================================
+# Built application files
+*.apk
+*.ap_
+*.aab
+
+# Files for the ART/Dalvik VM
+*.dex
+
+# Java class files
+*.class
+
+# Generated files
+bin/
+gen/
+out/
+build/
+**/build/
+android/build/
+android/app/build/
+
+# Gradle files
+.gradle/
+android/.gradle/
+**/buildOutput/
+
+# Kotlin cache
+.kotlin/
+android/.kotlin/
+**/.kotlin/
+
+# Android Studio / NDK
+.cxx/
+.externalNativeBuild/
+captures/
+
+# Local configuration file (contains Android SDK path)
+local.properties
+android/local.properties
+
+# Android Keystore / signing files
+*.jks
+*.keystore
+
+# ====================================================================
+# IDE & System Files
+# ====================================================================
+# Android Studio / IntelliJ IDEA
+.idea/
+**/.idea/
+*.iml
+android/*.iml
+android/app/*.iml
+*.iws
+*.ipr
+.navigation/
+
+# VS Code
+.vscode/
+
+# OS-generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db

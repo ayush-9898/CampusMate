@@ -1,0 +1,10 @@
+fastapi>=0.110
+uvicorn[standard]>=0.29
+pydantic>=2.6
+python-multipart>=0.0.9
+pypdf>=4.0
+httpx>=0.27
+pytest>=8.0
+# Optional (enable Google login verification, Firestore, Gemini)
+firebase-admin>=6.5
+google-generativeai>=0.7
