@@ -39,6 +39,7 @@ data class User(
     @SerializedName("institutional_email") val institutionalEmail: String? = null,
     val qualification: String? = null,
     val subjects: List<String>? = null,
+    @SerializedName("experience_years") val experienceYears: Int? = null,
 )
 
 data class Session(val token: String, val user: User)
@@ -57,6 +58,8 @@ data class Drive(
     val open: Boolean = true, val eligible: Boolean? = null, val reasons: List<String> = emptyList(),
     val registered: Boolean = false, val readiness: Int = 0,
     val description: String = "",
+    @SerializedName("max_backlogs") val maxBacklogs: Int? = null,
+    @SerializedName("max_reappears") val maxReappears: Int? = null,
 )
 
 data class Registration(
@@ -80,8 +83,20 @@ data class ChatFull(val id: String, val messages: List<ChatMsg>)
 data class Doc(
     val id: String, val title: String,
     @SerializedName("doc_type") val docType: String, val pages: Int,
-    val audience: String? = null,
-) { val isPersonal: Boolean get() = audience == "private" }
+    val audience: String? = null, val filename: String? = null,
+) {
+    val isSlides: Boolean get() = filename?.lowercase()?.endsWith(".pptx") == true
+    val isPersonal: Boolean get() = audience == "private" }
+
+data class PageText(val page: Int, val text: String)
+data class DocText(val id: String, val title: String, @SerializedName("doc_type") val docType: String,
+                   val pages: Int, @SerializedName("text_pages") val textPages: List<PageText>)
+
+data class Notice(
+    val id: String, val title: String, val body: String = "", val kind: String = "notice",
+    val deadline: String? = null, @SerializedName("days_left") val daysLeft: Int? = null,
+    @SerializedName("created_at") val createdAt: String = "",
+)
 
 data class QuizBody(
     @SerializedName("document_id") val documentId: String,
@@ -126,11 +141,12 @@ data class PatchBody(
     val department: String? = null, @SerializedName("reg_no") val regNo: String? = null,
     val university: String? = null, val degree: String? = null,
     @SerializedName("graduation_year") val graduationYear: Int? = null, val cgpa: Double? = null,
-    val backlogs: Int? = null, val skills: List<String>? = null, val github: String? = null,
+    val backlogs: Int? = null, val reappears: Int? = null, val skills: List<String>? = null, val github: String? = null,
     val linkedin: String? = null, val portfolio: String? = null,
     @SerializedName("employee_id") val employeeId: String? = null, val designation: String? = null,
     @SerializedName("institutional_email") val institutionalEmail: String? = null,
     val qualification: String? = null, val subjects: List<String>? = null,
+    @SerializedName("experience_years") val experienceYears: Int? = null,
 )
 data class PhotoResp(@SerializedName("photo_url") val photoUrl: String)
 data class NoticeBody(val title: String, val body: String, val kind: String = "notice", val deadline: String? = null)
@@ -140,6 +156,7 @@ data class DriveBody(
     @SerializedName("max_backlogs") val maxBacklogs: Int,
     @SerializedName("allowed_departments") val departments: List<String>,
     @SerializedName("passing_year") val passingYear: Int?, val syllabus: List<String>,
+    val description: String = "", @SerializedName("max_reappears") val maxReappears: Int = 0,
 )
 
 // ---------------------------------------------------------------- Retrofit
@@ -169,6 +186,9 @@ interface Api {
     @POST("notices") suspend fun notice(@Body b: NoticeBody): Map<String, Any?>
     @POST("placement/drives") suspend fun createDrive(@Body b: DriveBody): Drive
     @GET("documents") suspend fun documents(): List<Doc>
+    @GET("documents/{id}/pages") suspend fun docPages(@Path("id") id: String): DocText
+    @GET("notices") suspend fun notices(): List<Notice>
+    @DELETE("notices/{id}") suspend fun deleteNotice(@Path("id") id: String): Map<String, Any>
     @POST("chat/ask") suspend fun ask(@Body b: AskBody): AskResponse
     @GET("chat/sessions") suspend fun sessions(): List<ChatSession>
     @GET("chat/sessions/{id}") suspend fun session(@Path("id") id: String): ChatFull
@@ -189,6 +209,7 @@ interface Api {
     @POST("discussions/rooms/{id}/messages") suspend fun post(@Path("id") id: String, @Body b: MessageBody): RoomMsg
 
     @GET("tasks") suspend fun tasks(): Tasks
+    @DELETE("tasks/{id}") suspend fun deleteTask(@Path("id") id: String): Map<String, Any>
     @POST("tasks") suspend fun addTask(@Body b: TaskBody): Task
     @PATCH("tasks/{id}") suspend fun patchTask(@Path("id") id: String, @Body b: StatusBody): Task
     @GET("tasks/proposals") suspend fun proposals(): List<Proposal>
@@ -197,6 +218,7 @@ interface Api {
 
 class SessionStore(ctx: Context) {
     private val sp = ctx.getSharedPreferences("campusmate", Context.MODE_PRIVATE)
+    val prefs get() = sp
     var token: String?
         get() = sp.getString("token", null)
         set(v) = sp.edit().apply { if (v == null) remove("token") else putString("token", v) }.apply()
@@ -204,6 +226,8 @@ class SessionStore(ctx: Context) {
 
 object Network {
     lateinit var store: SessionStore
+    /** Background workers start without the ViewModel, so they initialise the store themselves. */
+    fun ensureStore(ctx: Context) { if (!::store.isInitialized) store = SessionStore(ctx.applicationContext) }
     val baseUrl: String get() = BuildConfig.API_URL
 
     val api: Api by lazy {
@@ -213,6 +237,7 @@ object Network {
             chain.proceed(b.build())
         }
         val client = OkHttpClient.Builder().addInterceptor(auth)
+            .connectTimeout(45, java.util.concurrent.TimeUnit.SECONDS).readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
             .addInterceptor(HttpLoggingInterceptor().apply { level = HttpLoggingInterceptor.Level.BASIC }).build()
         Retrofit.Builder().baseUrl(baseUrl).client(client)
             .addConverterFactory(GsonConverterFactory.create()).build().create(Api::class.java)
@@ -224,12 +249,26 @@ object Network {
 /** Turns Retrofit/HTTP failures into readable messages (FastAPI returns {"detail": ...}). */
 fun Throwable.friendly(): String = when (this) {
     is retrofit2.HttpException -> {
-        val raw = response()?.errorBody()?.string().orEmpty()
-        Regex("\"msg\"\\s*:\\s*\"([^\"]+)\"").find(raw)?.groupValues?.get(1)?.removePrefix("Value error, ")
-            ?: Regex("\"detail\"\\s*:\\s*\"([^\"]+)\"").find(raw)?.groupValues?.get(1)
-            ?: Regex("\"message\"\\s*:\\s*\"([^\"]+)\"").find(raw)?.groupValues?.get(1)
-            ?: "Request failed (${code()})"
+        val raw = runCatching { response()?.errorBody()?.string() }.getOrNull().orEmpty()
+        fun field(k: String) = Regex("\\x22$k\\x22\\s*:\\s*\\x22([^\\x22]+)\\x22").find(raw)?.groupValues?.get(1)
+        val detail = field("msg")?.removePrefix("Value error, ") ?: field("detail") ?: field("message")
+        when (val c = code()) {
+            401 -> detail ?: "Incorrect email or password, or your session has expired. Please sign in again."
+            403 -> detail ?: "You don't have permission to do that."
+            404 -> detail ?: "We couldn't find what you were looking for."
+            409 -> detail ?: "This already exists. Try signing in instead."
+            413 -> "That file is too large. Please choose a smaller one."
+            422 -> detail ?: "Some details look invalid. Please check and try again."
+            429 -> "Too many attempts. Please wait a minute and try again."
+            in 500..599 -> "The server had a problem (error $c). Please try again in a moment."
+            else -> detail ?: "Something went wrong (error $c). Please try again."
+        }
     }
-    is java.io.IOException -> "Can't reach the server. Check your connection."
-    else -> message ?: "Something went wrong"
+    is java.net.SocketTimeoutException -> "The server is taking too long to respond. It may be waking up, so please try again in a few seconds."
+    is java.net.UnknownHostException -> "No internet connection. Check your network and try again."
+    is java.net.ConnectException -> "Can't reach the server right now. Please try again shortly."
+    is javax.net.ssl.SSLException -> "A secure connection couldn't be made. Check your date/time and network."
+    is java.io.IOException -> "Network problem. Check your connection and try again."
+    is kotlinx.coroutines.CancellationException -> ""
+    else -> "Something went wrong. Please try again."
 }

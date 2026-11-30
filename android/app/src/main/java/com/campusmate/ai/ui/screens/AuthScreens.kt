@@ -118,7 +118,7 @@ fun AuthScreen(vm: AppViewModel, st: UiState) {
                             } catch (e: androidx.credentials.exceptions.GetCredentialCancellationException) {
                                 // user dismissed the account picker
                             } catch (e: GoogleSignIn.NotConfigured) { vm.showError(e.message ?: "Google sign-in not configured")
-                            } catch (e: Exception) { vm.showError("Google sign-in failed: ${e.message ?: "try again"}") }
+                            } catch (e: Exception) { vm.showError(GoogleSignIn.friendlyError(e)) }
                         }
                     }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                     Text("G", color = Color(0xFF4285F4), fontWeight = FontWeight.Bold, fontSize = 20.sp)
@@ -162,6 +162,8 @@ fun ProfileCreationScreen(vm: AppViewModel, st: UiState) {
     var designation by remember { mutableStateOf(u.designation ?: "") }
     var iemail by remember { mutableStateOf(u.institutionalEmail ?: "") }
     var subjects by remember { mutableStateOf(u.subjects?.joinToString(", ") ?: "") }
+    var reappears by remember { mutableStateOf((u.reappears ?: 0).toString()) }
+    var experience by remember { mutableStateOf(u.experienceYears?.toString() ?: "") }
     var tried by remember { mutableStateOf(false) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> uri?.let { vm.uploadPhoto(it) } }
@@ -200,7 +202,10 @@ fun ProfileCreationScreen(vm: AppViewModel, st: UiState) {
                         Field(cgpa, { cgpa = it }, "CGPA", Modifier.weight(1f),
                             if (tried && (cgpa.toDoubleOrNull()?.let { it in 0.0..10.0 } != true)) "0 - 10" else null, keyboard = KeyboardType.Decimal)
                     }
-                    Field(backlogs, { backlogs = it.filter(Char::isDigit) }, "Active backlogs", keyboard = KeyboardType.Number)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Field(backlogs, { backlogs = it.filter(Char::isDigit) }, "Active backlogs", Modifier.weight(1f), keyboard = KeyboardType.Number)
+                        Field(reappears, { reappears = it.filter(Char::isDigit) }, "Reappears", Modifier.weight(1f), keyboard = KeyboardType.Number)
+                    }
                     Field(skills, { skills = it }, "Skills (comma separated)")
                     Field(github, { github = it }, "GitHub username")
                 } else {
@@ -208,6 +213,7 @@ fun ProfileCreationScreen(vm: AppViewModel, st: UiState) {
                     Field(designation, { designation = it }, "Designation", error = req(designation))
                     Field(iemail, { iemail = it }, "Institutional email", keyboard = KeyboardType.Email,
                         error = if (tried) Validate.email(iemail) else null)
+                    Field(experience, { experience = it.filter(Char::isDigit).take(2) }, "Years of experience", keyboard = KeyboardType.Number)
                     Field(subjects, { subjects = it }, "Subjects taught (comma separated)")
                 }
             } }
@@ -221,12 +227,13 @@ fun ProfileCreationScreen(vm: AppViewModel, st: UiState) {
                 vm.saveProfile(
                     if (student) PatchBody(fullName = name.trim(), phone = Validate.normalizePhone(phone), department = dept.trim(),
                         regNo = regNo.trim(), university = uni.trim(), degree = degree, graduationYear = year.toIntOrNull(),
-                        cgpa = cgpa.toDouble(), backlogs = backlogs.toIntOrNull() ?: 0, skills = list(skills), github = github.ifBlank { null })
+                        cgpa = cgpa.toDouble(), backlogs = backlogs.toIntOrNull() ?: 0, reappears = reappears.toIntOrNull() ?: 0, skills = list(skills), github = github.ifBlank { null })
                     else PatchBody(fullName = name.trim(), phone = Validate.normalizePhone(phone), department = dept.trim(),
-                        employeeId = empId.trim(), designation = designation.trim(), institutionalEmail = iemail.trim(), subjects = list(subjects))
+                        employeeId = empId.trim(), designation = designation.trim(), institutionalEmail = iemail.trim(), subjects = list(subjects),
+                        experienceYears = experience.toIntOrNull() ?: 0)
                 )
             }
-            Text("Sign out", color = Muted, modifier = Modifier.align(Alignment.CenterHorizontally).padding(16.dp).clickable { vm.logout() })
+            Spacer(Modifier.height(24.dp))
         }
         Box(Modifier.align(Alignment.TopCenter)) { ErrorBanner(st.error) { vm.clearMessages() } }
     }

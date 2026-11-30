@@ -110,6 +110,13 @@ class ProfilePatch(BaseModel):
     def _iemail(cls, v):
         return validate_email(v) if v else v
 
+    @field_validator("experience_years")
+    @classmethod
+    def _exp(cls, v):
+        if v is not None and not (0 <= v <= 60):
+            raise ValueError("Years of experience must be between 0 and 60")
+        return v
+
     @field_validator("cgpa")
     @classmethod
     def _cgpa(cls, v):
@@ -137,6 +144,7 @@ class DriveIn(BaseModel):
     category: Literal["IT", "Core", "Analytics", "Other"] = "IT"
     min_cgpa: float = 0
     max_backlogs: int = 0
+    max_reappears: int = 0
     allowed_departments: list[str] = []
     passing_year: Optional[int] = None
     syllabus: list[str] = []

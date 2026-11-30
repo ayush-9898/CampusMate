@@ -25,6 +25,10 @@ def evaluate(student: dict, drive: dict) -> dict:
     backlogs = student.get("backlogs") or 0
     if backlogs > drive.get("max_backlogs", 0):
         reasons.append(f"Backlogs {backlogs} exceed allowed {drive['max_backlogs']}")
+    if "max_reappears" in drive:
+        reappears = student.get("reappears") or 0
+        if reappears > drive["max_reappears"]:
+            reasons.append(f"Reappears {reappears} exceed allowed {drive['max_reappears']}")
     allowed = [d.lower() for d in drive.get("allowed_departments", [])]
     dept = (student.get("department") or "").lower()
     if allowed and dept not in allowed:

@@ -43,6 +43,29 @@ object GoogleSignIn {
         return fbUser?.getIdToken(true)?.await()?.token ?: throw IllegalStateException("No Firebase token")
     }
 
+    /** Turns low-level Credential Manager / Firebase failures into messages a student can act on. */
+    fun friendlyError(e: Throwable): String {
+        val raw = e.message.orEmpty()
+        return when {
+            e is androidx.credentials.exceptions.NoCredentialException ->
+                "No Google account found on this phone. Add one in Settings > Accounts, then try again."
+            e is androidx.credentials.exceptions.GetCredentialProviderConfigurationException ->
+                "Google Play services is missing or out of date. Update it from the Play Store and try again."
+            e is androidx.credentials.exceptions.GetCredentialInterruptedException ->
+                "Sign-in was interrupted. Please try again."
+            "28444" in raw || "Developer console" in raw ->
+                "Google sign-in isn't set up for this build yet. Please use email and password for now, or contact support."
+            e is java.io.IOException || e is java.net.UnknownHostException ||
+                e is com.google.firebase.FirebaseNetworkException || "network" in raw.lowercase() ->
+                "No internet connection. Check your network and try again."
+            e is com.google.firebase.auth.FirebaseAuthInvalidCredentialsException ->
+                "Google sign-in was rejected. Please try again."
+            e is com.google.firebase.auth.FirebaseAuthException ->
+                "Could not sign you in with Google. Please try again."
+            else -> "Google sign-in failed. Please try again or use email and password."
+        }
+    }
+
     fun signOut() {
         try { FirebaseAuth.getInstance().signOut() } catch (_: Exception) {}
     }

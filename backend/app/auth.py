@@ -52,18 +52,17 @@ def verify_firebase_token(token: str) -> Optional[dict]:
     if os.getenv("CAMPUSMATE_TEST_GOOGLE") == "1" and token.startswith("test-google:"):
         _, email, name = token.split(":", 2)
         return {"uid": "g_" + hashlib.md5(email.encode()).hexdigest()[:12], "email": email, "name": name}
-    from .db import firebase_credentials_path
+    from .db import get_firebase_cert
 
-    cred = firebase_credentials_path()
-    if not cred:
+    cert = get_firebase_cert()
+    if not cert:
         return None
     try:
         import firebase_admin
         from firebase_admin import auth as fb_auth
-        from firebase_admin import credentials
 
         if not firebase_admin._apps:
-            firebase_admin.initialize_app(credentials.Certificate(cred))
+            firebase_admin.initialize_app(cert)
         c = fb_auth.verify_id_token(token)
         return {"uid": c["uid"], "email": c.get("email", ""), "name": c.get("name", ""), "picture": c.get("picture")}
     except Exception as e:

@@ -34,6 +34,10 @@ object Validate {
     fun normalizePhone(v: String) = v.replace(" ", "").replace("-", "").removePrefix("+91")
 }
 
+const val PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+/** Mime types the document pickers offer: PDF, plain text and PowerPoint (.pptx). */
+val DOC_MIMES = arrayOf("application/pdf", "text/plain", PPTX_MIME)
+
 enum class Gate { Loading, SignedOut, Onboarding, Main }
 
 data class UiState(
@@ -48,6 +52,9 @@ data class UiState(
     val registrations: List<Registration> = emptyList(),
     val plan: Plan? = null,
     val docs: List<Doc> = emptyList(),
+    val notices: List<Notice> = emptyList(),
+    val docText: DocText? = null,
+    val docLoading: Boolean = false,
     val tasks: Tasks? = null,
     val proposals: List<Proposal> = emptyList(),
     val weak: List<WeakTopic> = emptyList(),
@@ -77,7 +84,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private inline fun launchSafe(busy: Boolean = false, crossinline block: suspend () -> Unit) {
         viewModelScope.launch {
             if (busy) _s.update { it.copy(busy = true, error = null) }
-            try { block() } catch (e: Exception) { _s.update { it.copy(error = e.friendly()) } }
+            try { block() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { _s.update { it.copy(error = e.friendly()) } }
             finally { if (busy) _s.update { it.copy(busy = false) } }
         }
     }
@@ -115,6 +122,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun logout() {
         poll?.cancel(); GoogleSignIn.signOut(); Network.store.token = null
+        Reminders.cancel(getApplication())
         _s.value = UiState(gate = Gate.SignedOut)
     }
 
@@ -143,6 +151,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val student = _s.value.user?.role == "student"
         launchSafe {
             _s.update { it.copy(notifs = api.notifications(), docs = api.documents()) }
+            runCatching { api.notices() }.onSuccess { n -> _s.update { it.copy(notices = n) } }
+            announceDue()
             if (student) {
                 _s.update { it.copy(home = api.home(), tasks = api.tasks(), proposals = api.proposals(),
                     registrations = api.registrations()) }
@@ -152,13 +162,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _s.update { it.copy(rooms = api.rooms()) }
         }
         startPolling()
+        if (student) Reminders.schedule(getApplication())
     }
+    /** Shows a system notification for anything due tomorrow (tasks, notices, drives), once per day. */
+    private fun announceDue() { _s.value.notifs?.let { Reminders.announce(getApplication(), it.items) } }
     private fun startPolling() {
         poll?.cancel()
         poll = viewModelScope.launch {
             while (true) {
                 delay(15_000)
-                runCatching { api.notifications() }.onSuccess { n -> _s.update { it.copy(notifs = n) } }
+                runCatching { api.notifications() }.onSuccess { n -> _s.update { it.copy(notifs = n) }; announceDue() }
             }
         }
     }
@@ -177,15 +190,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ---- personal study files for the practice zone (private to the uploader)
-    fun uploadPersonalDoc(uri: Uri, onDone: (Doc) -> Unit) = launchSafe(true) {
+    /** Display name + mime for a picked file, with the extension the server needs (pdf / txt / pptx). */
+    private fun pickedFile(uri: Uri, fallback: String): Pair<String, String> {
         val ctx: Context = getApplication()
-        val mime = ctx.contentResolver.getType(uri) ?: "application/pdf"
+        val mime = ctx.contentResolver.getType(uri) ?: ""
         val raw = ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
             val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
             if (c.moveToFirst() && i >= 0) c.getString(i) else null
-        } ?: "My notes"
-        val fname = if (raw.lowercase().endsWith(".pdf") || raw.lowercase().endsWith(".txt")) raw
-        else raw + if (mime.contains("pdf")) ".pdf" else ".txt"
+        } ?: fallback
+        val low = raw.lowercase()
+        val ext = when {
+            low.endsWith(".pdf") || low.endsWith(".txt") || low.endsWith(".pptx") -> ""
+            mime.contains("presentation") -> ".pptx"
+            mime.contains("pdf") -> ".pdf"
+            else -> ".txt"
+        }
+        val finalMime = when {
+            (raw + ext).lowercase().endsWith(".pptx") -> PPTX_MIME
+            (raw + ext).lowercase().endsWith(".pdf") -> "application/pdf"
+            else -> "text/plain"
+        }
+        return (raw + ext) to finalMime
+    }
+
+    fun uploadPersonalDoc(uri: Uri, onDone: (Doc) -> Unit) = launchSafe(true) {
+        val ctx: Context = getApplication()
+        val (fname, mime) = pickedFile(uri, "My notes")
+        if (fname.lowercase().endsWith(".ppt")) { showError("Old .ppt files aren't supported. Save as .pptx and try again."); return@launchSafe }
         val bytes = ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
         if (bytes.size > 15 * 1024 * 1024) { showError("File must be 15MB or smaller"); return@launchSafe }
         val part = MultipartBody.Part.createFormData("file", fname, bytes.toRequestBody(mime.toMediaTypeOrNull()))
@@ -201,18 +232,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- faculty publishing (students get notified server-side)
     fun publishDoc(uri: Uri, title: String, type: String, audience: String) = launchSafe(true) {
         val ctx: Context = getApplication()
-        val name = ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
-            val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-            if (c.moveToFirst() && i >= 0) c.getString(i) else null
-        } ?: "document.pdf"
+        val (name, mime) = pickedFile(uri, "document.pdf")
+        if (name.lowercase().endsWith(".ppt")) { showError("Old .ppt files aren't supported. Save as .pptx and try again."); return@launchSafe }
         val bytes = ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
-        val part = MultipartBody.Part.createFormData("file", name, bytes.toRequestBody("application/pdf".toMediaTypeOrNull()))
+        if (bytes.size > 15 * 1024 * 1024) { showError("File must be 15MB or smaller"); return@launchSafe }
+        val part = MultipartBody.Part.createFormData("file", name, bytes.toRequestBody(mime.toMediaTypeOrNull()))
         fun t(s: String) = s.toRequestBody("text/plain".toMediaTypeOrNull())
         api.uploadDoc(part, t(title), t(type), t(audience))
-        _s.update { it.copy(docs = api.documents(), info = "Document published. Students were notified.") }
+        _s.update { it.copy(docs = api.documents(), info = "Study material published. Students were notified.") }
     }
     fun publishNotice(title: String, body: String, deadline: String? = null) = launchSafe(true) {
         api.notice(NoticeBody(title, body, deadline = deadline))
+        runCatching { api.notices() }.onSuccess { n -> _s.update { it.copy(notices = n) } }
         _s.update { it.copy(info = "Notice published. Students were notified and task suggestions generated.") }
     }
     fun publishDrive(b: DriveBody) = launchSafe(true) {
@@ -222,7 +253,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- notifications
     fun openNotifs() = launchSafe { _s.update { it.copy(notifs = api.notifications()) } }
-    fun markRead(id: String) = launchSafe { if (!id.startsWith("due_") && !id.startsWith("drive_")) api.readNotif(id); openNotifs() }
+    fun markRead(id: String) = launchSafe { if (!id.startsWith("due_") && !id.startsWith("drive_") && !id.startsWith("notice_")) api.readNotif(id); openNotifs() }
 
     // ---- chat
     fun ask(question: String) {
@@ -260,7 +291,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- tasks
     fun addTask(title: String, due: String?, priority: String) = launchSafe(true) {
         api.addTask(TaskBody(title, due?.ifBlank { null }, priority)); reloadTasks()
+        // a task due tomorrow should remind the student right away, not only on the next poll
+        _s.update { it.copy(notifs = api.notifications()) }; announceDue()
     }
+    fun deleteTask(id: String) = launchSafe {
+        api.deleteTask(id); reloadTasks(); _s.update { it.copy(info = "Task deleted") }
+    }
+    fun clearCompleted() = launchSafe {
+        val done = _s.value.tasks?.items.orEmpty().filter { it.status == "Completed" }
+        done.forEach { api.deleteTask(it.id) }; reloadTasks()
+        _s.update { it.copy(info = "Cleared ${done.size} completed task${if (done.size == 1) "" else "s"}") }
+    }
+    fun deleteNotice(id: String) = launchSafe {
+        api.deleteNotice(id); _s.update { it.copy(notices = api.notices(), info = "Notice deleted") }
+    }
+    fun openDoc(id: String) {
+        _s.update { it.copy(docText = null, docLoading = true) }
+        launchSafe { try { _s.update { it.copy(docText = api.docPages(id)) } } finally { _s.update { it.copy(docLoading = false) } } }
+    }
+    fun closeDoc() = _s.update { it.copy(docText = null) }
     fun setTaskStatus(id: String, done: Boolean) = launchSafe {
         api.patchTask(id, StatusBody(if (done) "Completed" else "Pending")); reloadTasks()
     }

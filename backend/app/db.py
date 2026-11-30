@@ -117,15 +117,27 @@ def firebase_credentials_path():
     return os.getenv("FIREBASE_CREDENTIALS") or os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
 
 
-def _build_store():
+def get_firebase_cert():
     cred = firebase_credentials_path()
-    if cred and os.getenv("USE_FIRESTORE", "1") == "1":
+    if not cred:
+        return None
+    from firebase_admin import credentials
+    cred_str = cred.strip()
+    if cred_str.startswith("{"):
+        import json
+        return credentials.Certificate(json.loads(cred_str))
+    return credentials.Certificate(cred)
+
+
+def _build_store():
+    cert = get_firebase_cert()
+    if cert and os.getenv("USE_FIRESTORE", "1") == "1":
         # No silent fallback: if Firestore is configured but broken, fail loudly so data isn't written elsewhere.
         import firebase_admin
-        from firebase_admin import credentials, firestore
+        from firebase_admin import firestore
 
         if not firebase_admin._apps:
-            firebase_admin.initialize_app(credentials.Certificate(cred))
+            firebase_admin.initialize_app(cert)
         print("[db] Using Firestore")
         return FirestoreStore(firestore.client())
     print("[db] Using LOCAL JSON store (data/store.json). Set FIREBASE_CREDENTIALS to write to Firestore.")

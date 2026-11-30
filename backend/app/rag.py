@@ -23,7 +23,28 @@ def extract_pages(path: Path) -> list[str]:
         from pypdf import PdfReader
 
         return [(p.extract_text() or "") for p in PdfReader(str(path)).pages]
+    if path.suffix.lower() == ".pptx":
+        return extract_pptx(path)
     return [path.read_text(errors="ignore")]
+
+
+def extract_pptx(path: Path) -> list[str]:
+    """One 'page' per slide: shape text, tables and speaker notes."""
+    from pptx import Presentation
+
+    pages = []
+    for slide in Presentation(str(path)).slides:
+        parts = []
+        for shape in slide.shapes:
+            if shape.has_text_frame:
+                parts.append(shape.text_frame.text)
+            if getattr(shape, "has_table", False) and shape.has_table:
+                for row in shape.table.rows:
+                    parts.append(" | ".join(c.text for c in row.cells))
+        if slide.has_notes_slide:
+            parts.append(slide.notes_slide.notes_text_frame.text)
+        pages.append("\n".join(p for p in parts if p and p.strip()))
+    return pages
 
 
 def chunk_pages(pages: list[str], size: int = 700) -> list[dict]:
@@ -94,6 +115,15 @@ def visible(doc: dict, role: str, user_id: Optional[str] = None) -> bool:
 
 def public_doc(d: dict) -> dict:
     return {k: v for k, v in d.items() if k != "chunks"}
+
+
+def doc_pages(d: dict) -> list[str]:
+    """Rebuild readable per-page text from stored chunks (works for PDF, TXT and PPTX alike)."""
+    by_page: dict[int, list[str]] = {}
+    for c in d.get("chunks", []):
+        by_page.setdefault(c["page"], []).append(c["text"])
+    n = d.get("pages") or (max(by_page) if by_page else 0)
+    return ["".join(by_page.get(i, [])) for i in range(1, n + 1)]
 
 
 def retrieve(question: str, role: str, k: int = 4) -> list[dict]:

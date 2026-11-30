@@ -9,7 +9,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.*
+import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -20,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
@@ -85,10 +87,12 @@ private fun MainShell(vm: AppViewModel, st: UiState) {
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                     tabs.forEach { t ->
                         val sel = route == t.route
-                        NavigationBarItem(sel, { go(t.route) }, label = { Text(t.label) },
+                        NavigationBarItem(sel, { go(t.route) }, alwaysShowLabel = true,
+                            label = { Text(t.label, maxLines = 1, softWrap = false, fontSize = 11.sp) },
                             icon = {
                                 BadgedBox({ if (t.route == "home" && (st.notifs?.unread ?: 0) > 0) Badge { Text("${st.notifs?.unread}") } }) {
-                                    Icon(t.icon, t.label, Modifier.then(if (sel) Modifier.pulse(1f, 1.12f) else Modifier))
+                                    val sc by animateFloatAsState(if (sel) 1.2f else 1f, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessLow), label = "tab")
+                                    Icon(t.icon, t.label, Modifier.scale(sc))
                                 }
                             })
                     }
@@ -98,19 +102,21 @@ private fun MainShell(vm: AppViewModel, st: UiState) {
     ) { pad ->
         Box(Modifier.padding(bottom = pad.calculateBottomPadding())) {
             NavHost(nav, "home",
-                enterTransition = { slideInHorizontally(tween(320)) { it / 6 } + fadeIn(tween(320)) },
+                enterTransition = { slideInHorizontally(spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMediumLow)) { it / 5 } + fadeIn(tween(320)) + scaleIn(tween(320), 0.96f) },
                 exitTransition = { fadeOut(tween(180)) },
                 popEnterTransition = { fadeIn(tween(250)) },
                 popExitTransition = { slideOutHorizontally(tween(280)) { it / 6 } + fadeOut(tween(250)) }) {
                 composable("home") { if (student) HomeScreen(vm, st, ::go) else FacultyHome(st, ::go) }
                 composable("placements") { PlacementsScreen(vm, st) { id -> nav.navigate("plan/$id") } }
                 composable("ailab") { AiLabScreen(st, ::go) }
+                composable("notices") { NoticesScreen(vm, st) { nav.popBackStack() } }
+                composable("doc/{id}") { e -> DocReaderScreen(vm, st, e.arguments?.getString("id") ?: "") { nav.popBackStack() } }
                 composable("rooms") { RoomsScreen(vm, st) }
                 composable("profile") { ProfileScreen(vm, st) { nav.navigate("editprofile") } }
                 composable("chat") { ChatScreen(vm, st) { nav.popBackStack() } }
                 composable("practice") { PracticeScreen(vm, st) { nav.popBackStack() } }
-                composable("documents") { DocumentsScreen(st) { nav.popBackStack() } }
-                composable("tasks") { TasksScreen(vm, st, { nav.popBackStack() }) { nav.navigate("notifications") } }
+                composable("documents") { DocumentsScreen(st, { nav.popBackStack() }) { id -> nav.navigate("doc/$id") } }
+                composable("tasks") { TasksScreen(vm, st, { nav.popBackStack() }, { nav.navigate("notifications") }, { nav.navigate("notices") }) }
                 composable("notifications") { NotificationsScreen(vm, st) { nav.popBackStack() } }
                 composable("publish") { FacultyPublishScreen(vm, st) { nav.popBackStack() } }
                 composable("editprofile") { EditProfileScreen(vm, st) { nav.popBackStack() } }
@@ -137,6 +143,7 @@ private fun FacultyHome(st: UiState, go: (String) -> Unit) {
         StaggerIn(1) { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatTile(Icons.Default.Description, Blue, BlueSoft, st.docs.size, "Documents", Modifier.weight(1f)) { go("documents") }
             StatTile(Icons.Default.BusinessCenter, Purple, PurpleSoft, st.drives.size, "Drives", Modifier.weight(1f)) { go("placements") }
+            StatTile(Icons.Default.Campaign, Green, GreenSoft, st.notices.size, "Notices", Modifier.weight(1f)) { go("notices") }
         } }
     }
 }

@@ -121,6 +121,11 @@ fun HomeScreen(vm: AppViewModel, st: UiState, go: (String) -> Unit) {
                     }
                 }
             }
+            item { SectionTitle("LATEST NOTICES", if (st.notices.isNotEmpty()) "See all" else null) { go("notices") } }
+            if (st.notices.isEmpty()) item { Text("No notices yet.", color = Muted, fontSize = 13.sp) }
+            itemsIndexed(st.notices.take(2), key = { _, n -> "n" + n.id }) { i, n ->
+                StaggerIn(i) { NoticeCard(n, Modifier.padding(bottom = 8.dp), onClick = { go("notices") }) }
+            }
             item { SectionTitle("AI STUDY LAB") }
             item {
                 StaggerIn(3) {
@@ -129,6 +134,11 @@ fun HomeScreen(vm: AppViewModel, st: UiState, go: (String) -> Unit) {
                         LabTile(Icons.Default.AutoAwesome, Green, GreenSoft, "Ask AI", Modifier.weight(1f)) { go("chat") }
                     }
                 }
+            }
+            item { SectionTitle("DOCUMENT LIBRARY", if (st.docs.isNotEmpty()) "View all" else null) { go("documents") } }
+            if (st.docs.isEmpty()) item { Text("No documents yet. Faculty can upload handbooks, slides and syllabi.", color = Muted, fontSize = 13.sp) }
+            itemsIndexed(st.docs.take(3), key = { _, d -> "d" + d.id }) { i, d ->
+                StaggerIn(i) { DocRow(d) { go("doc/${d.id}") } }
             }
         }
     }
@@ -203,6 +213,15 @@ private fun DriveCard(vm: AppViewModel, d: Drive, student: Boolean, openPlan: (S
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Chip("CGPA ${d.minCgpa}+"); if (d.departments.isNotEmpty()) Chip(d.departments.take(3).joinToString(" / "))
+        }
+        if (d.maxBacklogs != null || d.maxReappears != null) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
+            d.maxBacklogs?.let { Chip("Max backlogs $it", bg = OrangeSoft, fg = Orange) }
+            d.maxReappears?.let { Chip("Max reappears $it", bg = OrangeSoft, fg = Orange) }
+        }
+        if (d.description.isNotBlank()) {
+            var more by remember { mutableStateOf(false) }
+            Text(d.description, color = Muted, fontSize = 12.sp, maxLines = if (more) 20 else 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 8.dp).clickable { more = !more }.animateContentSize())
         }
         if (student) {
             AnimatedVisibility(d.eligible == false && d.reasons.isNotEmpty()) {

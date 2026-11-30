@@ -26,6 +26,8 @@ AVATAR_DIR = DATA_DIR / "avatars"
 DOC_DIR = DATA_DIR / "documents"      # drop-in folder, auto-indexed as official handbooks
 UPLOAD_DIR = DATA_DIR / "uploads"     # files uploaded through the API (faculty + personal)
 MAX_UPLOAD = 15 * 1024 * 1024
+DOC_EXTS = (".pdf", ".txt", ".pptx")
+DOC_EXT_MSG = "Only PDF, TXT or PPTX files are supported (save old .ppt files as .pptx first)"
 ROOMS = {"room_students": "student", "room_faculty": "teacher"}
 ROOM_TITLES = {"room_students": "Student Community Hub", "room_faculty": "Faculty Lounge"}
 
@@ -101,7 +103,7 @@ TEACHER_REQUIRED = ["full_name", "employee_id", "phone", "designation", "departm
 
 def _completion(u: dict) -> int:
     req = STUDENT_REQUIRED if u["role"] == "student" else TEACHER_REQUIRED
-    extra = ["skills", "github"] if u["role"] == "student" else ["qualification", "subjects"]
+    extra = ["skills", "github"] if u["role"] == "student" else ["qualification", "subjects", "experience_years"]
     keys = req + extra
     filled = sum(1 for k in keys if u.get(k) not in (None, "", []))
     return round(100 * filled / len(keys))
@@ -202,6 +204,8 @@ def notifications(user: dict = Depends(auth.current_user)):
         regs = {r["drive_id"] for r in s.list("registrations", lambda r: r["user_id"] == user["id"])}
         for d in s.list("placement_drives", lambda d: placement.parse_date(d["deadline"]) == tomorrow and d["id"] not in regs):
             out.append({"id": f"drive_{d['id']}", "title": "Registration closes tomorrow", "body": f"{d['company']} - {d['title']}", "kind": "deadline", "read": False, "created_at": now()})
+        for nt in s.list("notices", lambda n: n.get("deadline") and placement.parse_date(n["deadline"]) == tomorrow):
+            out.append({"id": f"notice_{nt['id']}", "title": "Notice deadline tomorrow", "body": nt["title"], "kind": "deadline", "read": False, "created_at": now()})
     out.sort(key=lambda n: n["created_at"], reverse=True)
     return {"unread": sum(1 for n in out if not n["read"]), "items": out}
 
@@ -229,12 +233,19 @@ async def upload_doc(file: UploadFile = File(...), title: str = Form(""), doc_ty
                      audience: str = Form("all"), user: dict = Depends(auth.require_teacher)):
     if audience not in ("all", "student", "teacher"):
         raise HTTPException(422, "audience must be all|student|teacher")
-    if not (file.filename or "").lower().endswith((".pdf", ".txt")):
-        raise HTTPException(415, "Only PDF or TXT files are supported")
+    if not (file.filename or "").lower().endswith(DOC_EXTS):
+        raise HTTPException(415, DOC_EXT_MSG)
+    data = await file.read()
+    if len(data) > MAX_UPLOAD:
+        raise HTTPException(413, "File must be 15MB or smaller")
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     dest = UPLOAD_DIR / f"{new_id()}_{re.sub(r'[^A-Za-z0-9._-]', '_', file.filename)}"
-    dest.write_bytes(await file.read())
-    doc = rag.ingest_file(dest, title or None, doc_type, uploader=user["id"], audience=audience)
+    dest.write_bytes(data)
+    try:
+        doc = rag.ingest_file(dest, title or None, doc_type, uploader=user["id"], audience=audience)
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(422, "Couldn't read this file. Is it a valid PDF, TXT or PPTX?")
     if audience in ("all", "student"):
         notify("New document uploaded", doc["title"], "document", "student")
     return rag.public_doc(doc)
@@ -244,8 +255,8 @@ async def upload_doc(file: UploadFile = File(...), title: str = Form(""), doc_ty
 async def upload_personal(file: UploadFile = File(...), title: str = Form(""), user: dict = Depends(auth.current_user)):
     """Any signed-in user can upload a private study file (PDF/TXT) for practice quizzes. Never used by official chat."""
     name = file.filename or ""
-    if not name.lower().endswith((".pdf", ".txt")):
-        raise HTTPException(415, "Only PDF or TXT files are supported")
+    if not name.lower().endswith(DOC_EXTS):
+        raise HTTPException(415, DOC_EXT_MSG)
     data = await file.read()
     if len(data) > MAX_UPLOAD:
         raise HTTPException(413, "File must be 15MB or smaller")
@@ -257,10 +268,10 @@ async def upload_personal(file: UploadFile = File(...), title: str = Form(""), u
                               audience="private", owner_id=user["id"], require_text=True)
     except ValueError:
         dest.unlink(missing_ok=True)
-        raise HTTPException(422, "No readable text found (scanned/image-only PDFs aren't supported)")
+        raise HTTPException(422, "No readable text found (scanned/image-only files aren't supported)")
     except Exception:
         dest.unlink(missing_ok=True)
-        raise HTTPException(422, "Couldn't read this file. Is it a valid PDF or TXT?")
+        raise HTTPException(422, "Couldn't read this file. Is it a valid PDF, TXT or PPTX?")
     return rag.public_doc(doc)
 
 
@@ -272,6 +283,15 @@ def delete_personal(doc_id: str, user: dict = Depends(auth.current_user)):
     get_store().delete("documents", doc_id)
     (UPLOAD_DIR / d["filename"]).unlink(missing_ok=True)
     return {"ok": True}
+
+
+@app.get("/documents/{doc_id}/pages")
+def doc_pages(doc_id: str, user: dict = Depends(auth.current_user)):
+    """Readable text of a document, one entry per page/slide, for the in-app reader."""
+    d = get_store().get("documents", doc_id)
+    if not d or not rag.visible(d, user["role"], user["id"]):
+        raise HTTPException(404, "Document not found")
+    return {**rag.public_doc(d), "text_pages": [{"page": i + 1, "text": t} for i, t in enumerate(rag.doc_pages(d))]}
 
 
 @app.get("/documents/{doc_id}/file")
@@ -556,6 +576,28 @@ def post_notice(body: NoticeIn, user: dict = Depends(auth.require_teacher)):
             pid = new_id()
             s.set("task_proposals", pid, {"id": pid, "user_id": st["id"], "notice_id": notice["id"], **p, "status": "Proposed"})
     return {**notice, "proposed_tasks": len(proposals)}
+
+
+@app.get("/notices")
+def list_notices(user: dict = Depends(auth.current_user)):
+    """Short notice cards (newest first) with an optional deadline and days left."""
+    today = date.today()
+    out = []
+    for n in get_store().list("notices"):
+        dl = placement.parse_date(n["deadline"]) if n.get("deadline") else None
+        out.append({"id": n["id"], "title": n["title"], "body": n.get("body", ""), "kind": n.get("kind", "notice"),
+                    "deadline": n.get("deadline"), "days_left": (dl - today).days if dl else None,
+                    "created_at": n["created_at"]})
+    out.sort(key=lambda n: n["created_at"], reverse=True)
+    return out
+
+
+@app.delete("/notices/{nid}")
+def delete_notice(nid: str, user: dict = Depends(auth.require_teacher)):
+    if not get_store().get("notices", nid):
+        raise HTTPException(404, "Notice not found")
+    get_store().delete("notices", nid)
+    return {"ok": True}
 
 
 @app.get("/tasks")

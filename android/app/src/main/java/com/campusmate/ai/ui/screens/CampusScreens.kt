@@ -79,9 +79,12 @@ fun RoomsScreen(vm: AppViewModel, st: UiState) {
 
 // ===================================================================== tasks
 @Composable
-fun TasksScreen(vm: AppViewModel, st: UiState, onBack: () -> Unit, openNotifs: () -> Unit) {
+fun TasksScreen(vm: AppViewModel, st: UiState, onBack: () -> Unit, openNotifs: () -> Unit, openNotices: () -> Unit = {}) {
     val t = st.tasks
     var adding by remember { mutableStateOf(false) }
+    var filter by remember { mutableStateOf("All") }
+    val visible = t?.items.orEmpty().filter { filter == "All" || it.priority == filter }
+    val doneCount = t?.items.orEmpty().count { it.status == "Completed" }
     Box(Modifier.fillMaxSize().background(BgGradient)) {
         LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 100.dp)) {
             item { TopBar("Tasks & notices", onBack) { NotificationBell(st.notifs?.unread ?: 0, openNotifs) } }
@@ -89,6 +92,12 @@ fun TasksScreen(vm: AppViewModel, st: UiState, onBack: () -> Unit, openNotifs: (
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     StatTile(Icons.Default.Schedule, Orange, OrangeSoft, t?.pending ?: 0, "Pending", Modifier.weight(1f))
                     StatTile(Icons.Default.CheckCircle, Green, GreenSoft, t?.completed ?: 0, "Completed", Modifier.weight(1f))
+                }
+            }
+            if (st.notices.isNotEmpty()) {
+                item { SectionTitle("Notices", "See all") { openNotices() } }
+                itemsIndexed(st.notices.take(2), key = { _, n -> "n" + n.id }) { i, n ->
+                    StaggerIn(i) { NoticeCard(n, Modifier.padding(bottom = 8.dp), onClick = { openNotices() }) }
                 }
             }
             if (st.proposals.isNotEmpty()) item {
@@ -114,9 +123,22 @@ fun TasksScreen(vm: AppViewModel, st: UiState, onBack: () -> Unit, openNotifs: (
                     }
                 }
             }
+            item {
+                Row(Modifier.fillMaxWidth().padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Tasks", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    AnimatedVisibility(doneCount > 0) {
+                        Text("Clear completed ($doneCount)", color = Red, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                            modifier = Modifier.clip(RoundedCornerShape(50)).clickable { vm.clearCompleted() }.padding(horizontal = 8.dp, vertical = 4.dp))
+                    }
+                }
+                Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("All", "High", "Medium", "Low").forEach { f -> Chip(f, selected = filter == f) { filter = f } }
+                }
+            }
             if (t == null) item { Shimmer(Modifier.padding(top = 12.dp).fillMaxWidth().height(80.dp)) }
             else if (t.items.isEmpty()) item { EmptyState(Icons.Default.TaskAlt, "No tasks yet.\nAdd one, or approve suggestions from notices.") }
-            itemsIndexed(t?.items ?: emptyList(), key = { _, x -> x.id }) { i, task ->
+            else if (visible.isEmpty()) item { EmptyState(Icons.Default.FilterList, "No $filter priority tasks.") }
+            itemsIndexed(visible, key = { _, x -> x.id }) { i, task ->
                 StaggerIn(i) {
                     val done = task.status == "Completed"
                     val pc = when (task.priority) { "High" -> Red; "Medium" -> Orange; else -> Green }
@@ -126,9 +148,14 @@ fun TasksScreen(vm: AppViewModel, st: UiState, onBack: () -> Unit, openNotifs: (
                             Column(Modifier.weight(1f)) {
                                 Text(task.title, fontWeight = FontWeight.Medium, color = if (done) Muted else Ink,
                                     textDecoration = if (done) androidx.compose.ui.text.style.TextDecoration.LineThrough else null)
-                                Text("Due: ${task.due ?: "No date"}", color = Muted, fontSize = 12.sp)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("Due: ${task.due ?: "No date"}", color = Muted, fontSize = 12.sp)
+                                    if (!done) dueLabel(daysUntil(task.due))?.takeIf { it.second != Muted && it.second != Blue }
+                                        ?.let { (txt, c) -> Text(txt, color = c, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
+                                }
                             }
                             Chip(task.priority, bg = pc.copy(alpha = .14f), fg = pc)
+                            if (done) IconButton({ vm.deleteTask(task.id) }) { Icon(Icons.Default.Delete, "Delete completed task", tint = Red) }
                         }
                     }
                 }
@@ -137,7 +164,7 @@ fun TasksScreen(vm: AppViewModel, st: UiState, onBack: () -> Unit, openNotifs: (
         Box(Modifier.align(Alignment.BottomEnd).padding(20.dp).size(58.dp).clip(CircleShape).background(PrimaryGradient).bounceClick { adding = true }, Alignment.Center) {
             Icon(Icons.Default.Add, "Add task", tint = Color.White)
         }
-        Box(Modifier.align(Alignment.TopCenter)) { ErrorBanner(st.error) { vm.clearMessages() } }
+        Box(Modifier.align(Alignment.TopCenter)) { ErrorBanner(st.error) { vm.clearMessages() }; InfoBanner(st.info) { vm.clearMessages() } }
     }
     if (adding) AddTaskDialog({ adding = false }) { title, due, pr -> vm.addTask(title, due, pr); adding = false }
 }
@@ -222,7 +249,8 @@ fun ProfileScreen(vm: AppViewModel, st: UiState, onEdit: () -> Unit) {
                 u.github?.takeIf { it.isNotBlank() }?.let { InfoRow(Icons.Default.Code, "GitHub", it) { uri.openUri("https://github.com/$it") } }
                 u.linkedin?.takeIf { it.isNotBlank() }?.let { InfoRow(Icons.Default.Link, "LinkedIn", it) { uri.openUri(if (it.startsWith("http")) it else "https://linkedin.com/in/$it") } }
             } else {
-                InfoRow(Icons.Default.Badge, "Professional record", listOfNotNull(u.employeeId, u.qualification).joinToString(" · "))
+                InfoRow(Icons.Default.Badge, "Professional record", listOfNotNull(u.employeeId, u.qualification,
+                    u.experienceYears?.let { "$it ${if (it == 1) "yr" else "yrs"} experience" }).joinToString(" · "))
                 InfoRow(Icons.Default.MenuBook, "Subjects taught", u.subjects?.joinToString(", ") ?: "Add subjects")
             }
         }
@@ -251,6 +279,8 @@ fun EditProfileScreen(vm: AppViewModel, st: UiState, onBack: () -> Unit) {
     var dept by remember { mutableStateOf(u.department ?: "") }
     var cgpa by remember { mutableStateOf(u.cgpa?.toString() ?: "") }
     var backlogs by remember { mutableStateOf((u.backlogs ?: 0).toString()) }
+    var reappears by remember { mutableStateOf((u.reappears ?: 0).toString()) }
+    var experience by remember { mutableStateOf(u.experienceYears?.toString() ?: "") }
     var skills by remember { mutableStateOf(u.skills?.joinToString(", ") ?: "") }
     var github by remember { mutableStateOf(u.github ?: "") }
     var linkedin by remember { mutableStateOf(u.linkedin ?: "") }
@@ -268,10 +298,12 @@ fun EditProfileScreen(vm: AppViewModel, st: UiState, onBack: () -> Unit) {
             if (student) {
                 Field(cgpa, { cgpa = it }, "CGPA", error = if (cgpa.isNotBlank() && cgpa.toDoubleOrNull()?.let { it in 0.0..10.0 } != true) "0 - 10" else null, keyboard = androidx.compose.ui.text.input.KeyboardType.Decimal)
                 Field(backlogs, { backlogs = it.filter(Char::isDigit) }, "Active backlogs", keyboard = androidx.compose.ui.text.input.KeyboardType.Number)
+                Field(reappears, { reappears = it.filter(Char::isDigit) }, "Reappears (papers to re-sit)", keyboard = androidx.compose.ui.text.input.KeyboardType.Number)
                 Field(skills, { skills = it }, "Skills (comma separated)")
                 Field(github, { github = it }, "GitHub username"); Field(linkedin, { linkedin = it }, "LinkedIn"); Field(portfolio, { portfolio = it }, "Portfolio URL")
             } else {
                 Field(designation, { designation = it }, "Designation"); Field(qualification, { qualification = it }, "Highest qualification")
+                Field(experience, { experience = it.filter(Char::isDigit).take(2) }, "Years of experience", keyboard = androidx.compose.ui.text.input.KeyboardType.Number)
                 Field(subjects, { subjects = it }, "Subjects taught (comma separated)")
             }
             Spacer(Modifier.height(8.dp))
@@ -280,10 +312,11 @@ fun EditProfileScreen(vm: AppViewModel, st: UiState, onBack: () -> Unit) {
                 if (student && cgpa.isNotBlank() && cgpa.toDoubleOrNull()?.let { it in 0.0..10.0 } != true) return@GradientButton
                 vm.saveProfile(
                     if (student) PatchBody(fullName = name.trim(), phone = phone.takeIf { it.isNotBlank() }?.let(Validate::normalizePhone), department = dept.trim(),
-                        cgpa = cgpa.toDoubleOrNull(), backlogs = backlogs.toIntOrNull(), skills = list(skills), github = github.ifBlank { null },
+                        cgpa = cgpa.toDoubleOrNull(), backlogs = backlogs.toIntOrNull(), reappears = reappears.toIntOrNull(), skills = list(skills), github = github.ifBlank { null },
                         linkedin = linkedin.ifBlank { null }, portfolio = portfolio.ifBlank { null })
                     else PatchBody(fullName = name.trim(), phone = phone.takeIf { it.isNotBlank() }?.let(Validate::normalizePhone), department = dept.trim(),
-                        designation = designation.ifBlank { null }, qualification = qualification.ifBlank { null }, subjects = list(subjects)),
+                        designation = designation.ifBlank { null }, qualification = qualification.ifBlank { null }, subjects = list(subjects),
+                        experienceYears = experience.toIntOrNull()),
                     onBack)
             }
         }

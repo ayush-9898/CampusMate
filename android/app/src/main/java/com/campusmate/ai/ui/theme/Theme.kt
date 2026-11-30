@@ -37,7 +37,7 @@ private val Dark = darkColorScheme(
 )
 
 @Composable
-fun CampusMateTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+fun CampusMateTheme(dark: Boolean = false, content: @Composable () -> Unit) {
     val base = Typography()
     MaterialTheme(
         colorScheme = if (dark) Dark else Light,

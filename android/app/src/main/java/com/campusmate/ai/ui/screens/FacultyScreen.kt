@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.campusmate.ai.data.*
 import com.campusmate.ai.ui.components.*
 import com.campusmate.ai.ui.theme.*
@@ -45,9 +46,10 @@ private fun DocForm(vm: AppViewModel, st: UiState) {
     var type by remember { mutableStateOf("study_material") }
     var audience by remember { mutableStateOf("all") }
     var uri by remember { mutableStateOf<Uri?>(null) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri = it }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri = it }
     GlassCard(Modifier.fillMaxWidth()) {
-        Text("Upload a PDF", style = MaterialTheme.typography.titleMedium)
+        Text("Upload a document or study material", style = MaterialTheme.typography.titleMedium)
+        Text("PDF, PowerPoint (.pptx) or text, up to 15 MB", color = Muted, fontSize = 12.sp)
         Field(title, { title = it }, "Title")
         Text("Type", color = Muted)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -58,9 +60,9 @@ private fun DocForm(vm: AppViewModel, st: UiState) {
         Text("Visible to", color = Muted, modifier = Modifier.padding(top = 8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { listOf("all", "student", "teacher").forEach { Chip(it, selected = audience == it) { audience = it } } }
         Spacer(Modifier.height(10.dp))
-        OutlineButton(if (uri == null) "Choose PDF" else "PDF selected ✓", Modifier.fillMaxWidth()) { picker.launch("application/pdf") }
+        OutlineButton(if (uri == null) "Choose PDF / PPT / text file" else "File selected ✓", Modifier.fillMaxWidth()) { picker.launch(DOC_MIMES) }
         Spacer(Modifier.height(10.dp))
-        GradientButton("Publish document", icon = Icons.Default.Upload, enabled = uri != null && title.isNotBlank(), loading = st.busy) {
+        GradientButton("Publish", icon = Icons.Default.Upload, enabled = uri != null && title.isNotBlank(), loading = st.busy) {
             vm.publishDoc(uri!!, title.trim(), type, audience); title = ""; uri = null
         }
     }
@@ -94,6 +96,8 @@ private fun DriveForm(vm: AppViewModel, st: UiState) {
     var depts by remember { mutableStateOf("CSE, IT") }
     var year by remember { mutableStateOf("") }
     var syllabus by remember { mutableStateOf("") }
+    var reappears by remember { mutableStateOf("0") }
+    var desc by remember { mutableStateOf("") }
     val dateOk = Regex("\\d{4}-\\d{2}-\\d{2}").matches(deadline)
     fun list(s: String) = s.split(",").map { it.trim() }.filter { it.isNotEmpty() }
     GlassCard(Modifier.fillMaxWidth()) {
@@ -106,13 +110,15 @@ private fun DriveForm(vm: AppViewModel, st: UiState) {
             Field(cgpa, { cgpa = it }, "Min CGPA", Modifier.weight(1f), keyboard = KeyboardType.Decimal)
             Field(backlogs, { backlogs = it.filter(Char::isDigit) }, "Max backlogs", Modifier.weight(1f), keyboard = KeyboardType.Number)
         }
+        Field(reappears, { reappears = it.filter(Char::isDigit) }, "Max reappears allowed", keyboard = KeyboardType.Number)
+        Field(desc, { desc = it }, "Drive description (role, rounds, location, bond...)", lines = 4)
         Field(depts, { depts = it }, "Allowed departments (comma separated)")
         Field(year, { year = it.filter(Char::isDigit) }, "Passing year (optional)", keyboard = KeyboardType.Number)
         Field(syllabus, { syllabus = it }, "Test syllabus topics (comma separated)")
         GradientButton("Publish drive", icon = Icons.Default.Send, enabled = company.isNotBlank() && dateOk && cgpa.toDoubleOrNull() != null, loading = st.busy) {
             vm.publishDrive(DriveBody(company.trim(), title.trim(), pkg.trim(), deadline, cat, cgpa.toDouble(), backlogs.toIntOrNull() ?: 0,
-                list(depts), year.toIntOrNull(), list(syllabus)))
-            company = ""; pkg = ""; deadline = ""
+                list(depts), year.toIntOrNull(), list(syllabus), desc.trim(), reappears.toIntOrNull() ?: 0))
+            company = ""; pkg = ""; deadline = ""; desc = ""
         }
     }
 }

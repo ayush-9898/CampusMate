@@ -1,3 +1,4 @@
+import io
 from datetime import date, timedelta
 
 from conftest import make_pdf, signup
@@ -330,3 +331,67 @@ def test_notice_deadline_becomes_task_due_date(client, student, teacher):
 
 def test_health_reports_store(client):
     assert client.get("/health").json() == {"status": "ok", "store": "local"}
+
+
+# ---------- pptx uploads, notices feed, reappears rule, reader
+def make_pptx(slides):
+    from pptx import Presentation
+
+    prs = Presentation()
+    for title, body in slides:
+        s = prs.slides.add_slide(prs.slide_layouts[1])
+        s.shapes.title.text = title
+        s.placeholders[1].text = body
+    buf = io.BytesIO()
+    prs.save(buf)
+    return buf.getvalue()
+
+
+PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+
+
+def test_pptx_upload_by_student_and_teacher_and_reader(client, student, teacher):
+    deck = make_pptx([("Photosynthesis", "Chloroplasts convert sunlight into chemical energy"),
+                      ("Respiration", "Mitochondria generate adenosine triphosphate")])
+    r = client.post("/documents/personal", headers=student, data={"title": "Deck"}, files={"file": ("deck.pptx", deck, PPTX)})
+    assert r.status_code == 200 and r.json()["pages"] == 2
+    pages = client.get(f"/documents/{r.json()['id']}/pages", headers=student).json()["text_pages"]
+    assert "Chloroplasts" in pages[0]["text"] and pages[1]["page"] == 2
+    t = client.post("/admin/docs", headers=teacher, data={"title": "Slides", "audience": "all"}, files={"file": ("s.pptx", deck, PPTX)})
+    assert t.status_code == 200
+    assert client.post("/admin/docs", headers=teacher, data={"title": "Old"}, files={"file": ("s.ppt", b"x", "application/vnd.ms-powerpoint")}).status_code == 415
+    assert client.post("/admin/docs", headers=teacher, data={"title": "Bad"}, files={"file": ("b.pptx", b"nope", PPTX)}).status_code == 422
+    other = signup(client, "o@x.com")
+    assert client.get(f"/documents/{r.json()['id']}/pages", headers=other).status_code == 404
+
+
+def test_notices_feed_and_deadline_reminder(client, student, teacher):
+    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+    client.post("/notices", headers=teacher, json={"title": "Fee window", "body": "Pay semester fee", "deadline": tomorrow})
+    client.post("/notices", headers=teacher, json={"title": "Holiday", "body": "Campus closed"})
+    items = client.get("/notices", headers=student).json()
+    assert {i["title"] for i in items} == {"Fee window", "Holiday"}
+    fee = next(i for i in items if i["title"] == "Fee window")
+    assert fee["days_left"] == 1 and next(i for i in items if i["title"] == "Holiday")["deadline"] is None
+    notes = client.get("/notifications", headers=student).json()["items"]
+    assert any(n["title"] == "Notice deadline tomorrow" and n["body"] == "Fee window" for n in notes)
+    assert client.delete(f"/notices/{fee['id']}", headers=student).status_code == 403
+    assert client.delete(f"/notices/{fee['id']}", headers=teacher).status_code == 200
+
+
+def test_drive_max_reappears_and_description(client, student, teacher):
+    tomorrow = (date.today() + timedelta(days=5)).isoformat()
+    r = client.post("/placement/drives", headers=teacher, json={
+        "company": "Acme", "title": "SDE", "deadline": tomorrow, "min_cgpa": 6, "max_backlogs": 5,
+        "max_reappears": 1, "description": "Two rounds"})
+    assert r.json()["description"] == "Two rounds"
+    client.patch("/users/me", headers=student, json={"reappears": 3})
+    d = client.get("/placement/drives", headers=student).json()[0]
+    assert not d["eligible"] and any("Reappears" in x for x in d["reasons"])
+    client.patch("/users/me", headers=student, json={"reappears": 1})
+    assert client.get("/placement/drives", headers=student).json()[0]["eligible"]
+
+
+def test_teacher_experience_years(client, teacher):
+    assert client.patch("/users/me", headers=teacher, json={"experience_years": 12}).json()["experience_years"] == 12
+    assert client.patch("/users/me", headers=teacher, json={"experience_years": -1}).status_code == 422

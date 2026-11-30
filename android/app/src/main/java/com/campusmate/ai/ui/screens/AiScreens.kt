@@ -36,12 +36,6 @@ fun AiLabScreen(st: UiState, go: (String) -> Unit) {
         Spacer(Modifier.height(12.dp))
         StaggerIn(1) { LabCard(Icons.Default.Code, Purple, PurpleSoft, "Practice zone",
             "Generate quizzes from your syllabus PDFs and find weak topics.") { go("practice") } }
-        Spacer(Modifier.height(12.dp))
-        StaggerIn(2) { LabCard(Icons.Default.FolderOpen, Blue, BlueSoft, "Document library",
-            "${st.docs.size} official documents available to you.") { go("documents") } }
-        SectionTitle("Recent documents")
-        if (st.docs.isEmpty()) EmptyState(Icons.Default.Description, "No documents yet.\nFaculty can upload handbooks, notices and syllabi.")
-        st.docs.take(4).forEach { DocRow(it) }
     }
 }
 
@@ -53,27 +47,6 @@ private fun LabCard(icon: androidx.compose.ui.graphics.vector.ImageVector, tint:
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) { Text(title, fontWeight = FontWeight.Bold); Text(sub, color = Muted, fontSize = 12.sp) }
             Icon(Icons.Default.ChevronRight, null, tint = Muted)
-        }
-    }
-}
-
-@Composable
-fun DocRow(d: Doc) {
-    GlassCard(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Description, null, tint = Blue); Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) { Text(d.title, fontWeight = FontWeight.SemiBold); Text("${d.docType.replace('_', ' ')} · ${d.pages} pages", color = Muted, fontSize = 12.sp) }
-        }
-    }
-}
-
-@Composable
-fun DocumentsScreen(st: UiState, onBack: () -> Unit) {
-    Column(Modifier.fillMaxSize().background(BgGradient)) {
-        TopBar("Documents", onBack)
-        LazyColumn(contentPadding = PaddingValues(16.dp)) {
-            if (st.docs.isEmpty()) item { EmptyState(Icons.Default.Description, "No documents yet.") }
-            itemsIndexed(st.docs) { i, d -> StaggerIn(i) { DocRow(d) } }
         }
     }
 }
@@ -171,22 +144,22 @@ private fun PracticeHome(vm: AppViewModel, st: UiState) {
             }
             Spacer(Modifier.height(10.dp))
             Text("Source document", color = Muted, fontSize = 12.sp)
-            if (st.docs.isEmpty()) Text("No documents yet. Upload your own PDF or text file below.", color = Red, fontSize = 13.sp)
+            if (st.docs.isEmpty()) Text("No documents yet. Upload your own PDF, PowerPoint or text file below.", color = Red, fontSize = 13.sp)
             st.docs.forEach { d ->
                 Row(Modifier.fillMaxWidth().clickable { docId = d.id }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(docId == d.id, { docId = d.id })
                     Column(Modifier.weight(1f)) {
                         Text(d.title, fontSize = 13.sp)
-                        Text(if (d.isPersonal) "Your upload · ${d.pages} pages" else "${d.docType.replace('_', ' ')} · ${d.pages} pages", color = Muted, fontSize = 11.sp)
+                        Text((if (d.isPersonal) "Your upload" else d.docType.replace('_', ' ')) + " · ${d.pages} ${if (d.isSlides) "slides" else "pages"}", color = Muted, fontSize = 11.sp)
                     }
                     if (d.isPersonal) IconButton({ vm.deleteDoc(d.id) }) { Icon(Icons.Default.Delete, "Delete upload", tint = Muted) }
                 }
             }
             Spacer(Modifier.height(6.dp))
-            OutlineButton(if (st.busy) "Uploading..." else "Upload PDF or text file", Modifier.fillMaxWidth()) {
-                if (!st.busy) picker.launch(arrayOf("application/pdf", "text/plain"))
+            OutlineButton(if (st.busy) "Uploading..." else "Upload PDF, PPT or text file", Modifier.fillMaxWidth()) {
+                if (!st.busy) picker.launch(DOC_MIMES)
             }
-            Text("Your uploads are private to you.", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+            Text("PDF, PowerPoint (.pptx) or text, up to 15 MB. Your uploads are private to you.", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
             Text("Difficulty", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("Easy", "Medium", "Hard").forEach { Chip(it, selected = diff == it) { diff = it } } }
             Text("Questions: $n", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
