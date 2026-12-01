@@ -203,8 +203,50 @@ def gemini_json(prompt: str):
         return None
 
 
+SUMMARY_RE = re.compile(r"summar|overview|outline|key points?|main points?|gist|tl;?dr|explain (this|the|it)|"
+                        r"what('?s| is) (this|it|the (file|document|ppt|pdf|slides?))|about (this|the) (file|document|ppt|pdf|slides?)|"
+                        r"topics?|covers?|contents?|notes", re.I)
+DOC_FOLLOWUPS = ["Summarise this document", "List the key points", "What topics does it cover?"]
+
+
+def _gist(page: str) -> tuple[str, str]:
+    """(title, one-line gist) of a page/slide from its first lines."""
+    lines = [ln.strip(" \u2022-*\t") for ln in page.split("\n") if ln.strip()]
+    if not lines:
+        return "", ""
+    title = lines[0] if len(lines[0]) <= 80 else lines[0][:77] + "..."
+    rest = " ".join(lines[1:])
+    cut = re.split(r"(?<=[.!?])\s", rest, maxsplit=1)[0] if rest else ""
+    return title, (cut[:150] + ("..." if len(cut) > 150 else ""))
+
+
+def doc_summary(d: dict) -> str:
+    """Whole-document overview: Gemini when configured, otherwise a page-by-page outline built from the text."""
+    pages = doc_pages(d)
+    unit = "Slide" if str(d.get("filename", "")).lower().endswith(".pptx") else "Page"
+    full = "\n\n".join(f"[{unit} {i}] {t}" for i, t in enumerate(pages, 1) if t.strip())
+    ai = _gemini("Summarise the document below for a student: 1 short paragraph, then 5-8 key bullet points. "
+                 "Use only the text provided.\n\n" + full[:14000]) if full else None
+    if ai:
+        return ai.strip()
+    rows = []
+    for i, t in enumerate(pages, 1):
+        title, gist = _gist(t)
+        if title:
+            rows.append(f"\u2022 {unit} {i}: {title}" + (f" \u2014 {gist}" if gist else ""))
+    if not rows:
+        return "This file has no readable text, so I can't summarise it."
+    shown = rows[:25]
+    more = f"\n\u2026and {len(rows) - 25} more {unit.lower()}s." if len(rows) > 25 else ""
+    return f'Here is an overview of "{d["title"]}" ({len(pages)} {unit.lower()}s):\n' + "\n".join(shown) + more
+
+
 def answer(question: str, role: str, only: Optional[dict] = None) -> dict:
     hits = retrieve(question, role, only=only)
+    if only and (not hits or SUMMARY_RE.search(question)):
+        intro = "" if SUMMARY_RE.search(question) else "I couldn't find that exact point in the file. Here is what it covers instead:\n"
+        return {"answer": intro + doc_summary(only), "grounded": True,
+                "sources": [{"doc_id": only["id"], "title": only["title"], "page": 1}], "followups": DOC_FOLLOWUPS}
     if not hits:
         where = f'the attached document "{only["title"]}"' if only else "the official university documents"
         return {"answer": f"I couldn't find this in {where}, so I can't answer reliably. "
@@ -226,7 +268,7 @@ def answer(question: str, role: str, only: Optional[dict] = None) -> dict:
         if key not in seen:
             seen.add(key)
             sources.append({"doc_id": h["doc_id"], "title": h["title"], "page": h["page"]})
-    return {"answer": text, "grounded": True, "sources": sources, "followups": followups(question)}
+    return {"answer": text, "grounded": True, "sources": sources, "followups": DOC_FOLLOWUPS if only else followups(question)}
 
 
 def followups(question: str) -> list[str]:

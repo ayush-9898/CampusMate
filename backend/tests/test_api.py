@@ -477,3 +477,15 @@ def test_weak_topics_use_names_not_page_numbers(client, student):
     att = client.post(f"/practice/quizzes/{q['id']}/attempts", headers=student, json={"answers": {}}).json()
     assert att["weak_topics"] and all(not w["topic"].lower().startswith("page") for w in att["weak_topics"])
     assert att["weak_topics"][0]["topic"] == "Normalization"
+
+
+def test_chat_summary_of_attached_ppt_and_fallback(client, student):
+    deck = make_pptx([("Intro to Compilers", "A compiler translates source code into machine code"),
+                      ("Lexical Analysis", "The lexer splits text into tokens")])
+    doc = client.post("/documents/personal", headers=student, data={"title": "CSE332 Lecture 22"},
+                      files={"file": ("l.pptx", deck, PPTX)}).json()
+    r = client.post("/chat/ask", headers=student, json={"question": "summarise this ppt", "document_id": doc["id"]}).json()
+    assert r["grounded"] and "Intro to Compilers" in r["answer"] and "Lexical Analysis" in r["answer"] and "Slide 2" in r["answer"]
+    assert r["followups"][0] == "Summarise this document"
+    odd = client.post("/chat/ask", headers=student, json={"question": "zebra quantum", "session_id": r["session_id"]}).json()
+    assert odd["grounded"] and "Here is what it covers" in odd["answer"]

@@ -119,50 +119,11 @@ fun HomeScreen(vm: AppViewModel, st: UiState, go: (String) -> Unit) {
             }
             item {
                 StaggerIn(2) {
-                    Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                         QuickAction(Icons.Default.Checklist, "Tasks", Purple, PurpleSoft) { go("tasks") }
                         QuickAction(Icons.Default.PersonSearch, "Faculty", Blue, BlueSoft) { go("faculty") }
                         QuickAction(Icons.Default.FolderOpen, "Library", Orange, OrangeSoft) { go("documents") }
                         QuickAction(Icons.Default.EventAvailable, "Meetings", Green, GreenSoft) { go("meetings") }
-                    }
-                }
-            }
-            item {
-                StaggerIn(2) {
-                    Spacer(Modifier.height(12.dp))
-                    GlassCard(Modifier.fillMaxWidth(), onClick = { go("faculty") }) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(BlueSoft), Alignment.Center) { Icon(Icons.Default.PersonSearch, null, tint = Blue) }
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text("Find a teacher", fontWeight = FontWeight.Bold)
-                                Text("See cabin locations and request a meeting", color = Muted, fontSize = 12.sp)
-                            }
-                            Icon(Icons.Default.ChevronRight, null, tint = Muted)
-                        }
-                    }
-                }
-            }
-            h.featured?.let { d ->
-                item {
-                    StaggerIn(2) {
-                        Spacer(Modifier.height(12.dp))
-                        GlassCard(Modifier.fillMaxWidth(), onClick = { go("placements") }) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                CompanyLogo(d.company, 40); Spacer(Modifier.width(10.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text("${d.company} ${d.title}", fontWeight = FontWeight.SemiBold)
-                                    Text("₹${d.pkg ?: "-"}", color = Blue, fontWeight = FontWeight.Bold)
-                                    Spacer(Modifier.height(4.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Chip("CGPA ${d.minCgpa}+"); if (d.departments.isNotEmpty()) Chip(d.departments.take(2).joinToString(" / "))
-                                    }
-                                }
-                                ProgressRing(d.readiness, 66.dp, 7.dp)
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            GradientButton("View drive", icon = Icons.Default.ArrowForward) { go("placements") }
-                        }
                     }
                 }
             }
@@ -191,7 +152,7 @@ fun HomeScreen(vm: AppViewModel, st: UiState, go: (String) -> Unit) {
 private fun QuickAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, tint: Color, bg: Color, onClick: () -> Unit) {
     Column(Modifier.bounceClick(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(54.dp).clip(RoundedCornerShape(18.dp)).background(bg), Alignment.Center) { Icon(icon, label, tint = tint, modifier = Modifier.size(26.dp)) }
-        Spacer(Modifier.height(4.dp)); Text(label, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(6.dp)); Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 
@@ -209,32 +170,67 @@ private fun LabTile(icon: androidx.compose.ui.graphics.vector.ImageVector, tint:
 // ===================================================================== placements
 @Composable
 fun PlacementsScreen(vm: AppViewModel, st: UiState, openPlan: (String) -> Unit) {
+    val student = st.user?.role == "student"
     var q by remember { mutableStateOf("") }
-    var cat by remember { mutableStateOf("All") }
+    var tab by remember { mutableIntStateOf(0) }
+    val registered = st.drives.filter { it.registered }
     LazyColumn(Modifier.fillMaxSize().background(BgGradient), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 90.dp)) {
         item { TopBar("Placement drives") }
-        item {
-            OutlinedTextField(q, { q = it; vm.loadDrives(cat, it) }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Search drives...") },
-                leadingIcon = { Icon(Icons.Default.Search, null) }, shape = RoundedCornerShape(26.dp))
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 10.dp)) {
-                listOf("All", "IT", "Core", "Analytics").forEach { c -> Chip(c, selected = cat == c) { cat = c; vm.loadDrives(c, q) } }
+        if (student) item {
+            SegmentedTabs(listOf("Drives", "Registered", "Prep plans"), tab, Modifier.padding(bottom = 14.dp)) { tab = it }
+        }
+        when (if (student) tab else 0) {
+            0 -> {
+                item {
+                    OutlinedTextField(q, { q = it; vm.loadDrives(null, it) }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Search drives...") },
+                        leadingIcon = { Icon(Icons.Default.Search, null) }, shape = RoundedCornerShape(26.dp))
+                    Spacer(Modifier.height(14.dp))
+                }
+                if (st.drives.isEmpty()) item { EmptyState(Icons.Default.BusinessCenter, "No drives found yet.\nNew drives from faculty will appear here.") }
+                itemsIndexed(st.drives, key = { _, d -> d.id }) { i, d ->
+                    StaggerIn(i) { DriveCard(vm, d, student, openPlan); Spacer(Modifier.height(14.dp)) }
+                }
             }
-        }
-        if (st.drives.isEmpty()) item { EmptyState(Icons.Default.BusinessCenter, "No drives found yet.\nNew drives from faculty will appear here.") }
-        itemsIndexed(st.drives, key = { _, d -> d.id }) { i, d ->
-            StaggerIn(i) { DriveCard(vm, d, st.user?.role == "student", openPlan); Spacer(Modifier.height(12.dp)) }
-        }
-        if (st.user?.role == "student") {
-            item { SectionTitle("My registrations") }
-            if (st.registrations.isEmpty()) item { Text("You haven't registered for any drive yet.", color = Muted, fontSize = 13.sp) }
-            itemsIndexed(st.registrations) { i, r ->
-                StaggerIn(i) {
-                    GlassCard(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CompanyLogo(r.company); Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) { Text("${r.company} ${r.title}", fontWeight = FontWeight.SemiBold); Text("Applied: ${r.appliedOn}", color = Muted, fontSize = 12.sp) }
-                            Chip(r.status, bg = GreenSoft, fg = Green)
+            1 -> {
+                if (registered.isEmpty()) item { EmptyState(Icons.Default.AssignmentTurnedIn, "You haven't registered for any drive yet.\nOpen the Drives tab to register.") }
+                itemsIndexed(registered, key = { _, d -> "r" + d.id }) { i, d ->
+                    val reg = st.registrations.firstOrNull { it.driveId == d.id }
+                    StaggerIn(i) {
+                        GlassCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CompanyLogo(d.company, 42); Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("${d.company} ${d.title}", fontWeight = FontWeight.Bold)
+                                    Text(listOfNotNull(d.category, d.pkg?.let { "₹$it" }).joinToString(" · "), color = Muted, fontSize = 12.sp)
+                                }
+                                Chip(reg?.status ?: "Confirmed", bg = GreenSoft, fg = Green)
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Column { Text("Applied on", color = Muted, fontSize = 11.sp); Text(reg?.appliedOn?.let(::prettyDate) ?: "-", fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
+                                Column(horizontalAlignment = Alignment.End) { Text("Registration deadline", color = Muted, fontSize = 11.sp); Text(prettyDate(d.deadline), fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
+                            }
+                        }
+                    }
+                }
+            }
+            else -> {
+                if (registered.isEmpty()) item { EmptyState(Icons.Default.TaskAlt, "Register for a drive and its preparation plan will appear here.") }
+                itemsIndexed(registered, key = { _, d -> "p" + d.id }) { i, d ->
+                    StaggerIn(i) {
+                        GlassCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), onClick = { openPlan(d.id) }) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CompanyLogo(d.company, 42); Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("${d.company} ${d.title}", fontWeight = FontWeight.Bold)
+                                    Text(if (d.readiness >= 100) "Fully prepared" else "Preparation in progress", color = Muted, fontSize = 12.sp)
+                                }
+                                ProgressRing(d.readiness, 60.dp, 7.dp)
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            ProgressBar(d.readiness / 100f, Modifier.fillMaxWidth(), color = if (d.readiness >= 100) Green else Blue)
+                            Spacer(Modifier.height(12.dp))
+                            OutlineButton("Open prep plan", Modifier.fillMaxWidth()) { openPlan(d.id) }
                         }
                     }
                 }

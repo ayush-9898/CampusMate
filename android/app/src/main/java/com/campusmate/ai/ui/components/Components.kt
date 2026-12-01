@@ -174,6 +174,21 @@ fun OutlineButton(text: String, modifier: Modifier = Modifier, onClick: () -> Un
         Alignment.Center) { Text(text, color = Blue, fontWeight = FontWeight.SemiBold) }
 }
 
+/** Pill-shaped sub-navigation; the selected segment slides colour in. */
+@Composable
+fun SegmentedTabs(labels: List<String>, selected: Int, modifier: Modifier = Modifier, onSelect: (Int) -> Unit) {
+    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(BlueSoft).padding(4.dp)) {
+        labels.forEachIndexed { i, l ->
+            val on = i == selected
+            val bg by animateColorAsState(if (on) Blue else Color.Transparent, label = "seg")
+            val fg by animateColorAsState(if (on) Color.White else Blue, label = "segf")
+            Box(Modifier.weight(1f).clip(RoundedCornerShape(50)).background(bg).bounceClick { onSelect(i) }.padding(vertical = 9.dp), Alignment.Center) {
+                Text(l, color = fg, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
+            }
+        }
+    }
+}
+
 @Composable
 fun Chip(text: String, selected: Boolean = false, bg: Color = BlueSoft, fg: Color = Blue, onClick: (() -> Unit)? = null) {
     val c by animateColorAsState(if (selected) Blue else bg, label = "chip")

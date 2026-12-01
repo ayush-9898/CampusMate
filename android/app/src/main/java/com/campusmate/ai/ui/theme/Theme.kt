@@ -3,6 +3,9 @@ package com.campusmate.ai.ui.theme
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -39,6 +42,9 @@ private val Dark = darkColorScheme(
 @Composable
 fun CampusMateTheme(dark: Boolean = false, content: @Composable () -> Unit) {
     val base = Typography()
+    // Very large system font sizes break fixed-size cards and the bottom bar; allow up to 1.1x.
+    val d = LocalDensity.current
+    CompositionLocalProvider(LocalDensity provides Density(d.density, fontScale = d.fontScale.coerceAtMost(1.1f))) {
     MaterialTheme(
         colorScheme = if (dark) Dark else Light,
         typography = base.copy(
@@ -49,4 +55,5 @@ fun CampusMateTheme(dark: Boolean = false, content: @Composable () -> Unit) {
         ),
         content = content,
     )
+    }
 }

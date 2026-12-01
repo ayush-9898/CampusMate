@@ -90,7 +90,7 @@ private fun MainShell(vm: AppViewModel, st: UiState) {
                     tabs.forEach { t ->
                         val sel = route == t.route
                         NavigationBarItem(sel, { go(t.route) }, alwaysShowLabel = true,
-                            label = { Text(t.label, maxLines = 1, softWrap = false, fontSize = 11.sp) },
+                            label = { Text(t.label, maxLines = 1, softWrap = false, fontSize = 10.5.sp, overflow = androidx.compose.ui.text.style.TextOverflow.Visible) },
                             icon = {
                                 BadgedBox({ if (t.route == "home" && (st.notifs?.unread ?: 0) > 0) Badge { Text("${st.notifs?.unread}") } }) {
                                     val sc by animateFloatAsState(if (sel) 1.2f else 1f, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessLow), label = "tab")

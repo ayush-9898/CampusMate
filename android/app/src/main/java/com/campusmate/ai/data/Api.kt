@@ -67,6 +67,7 @@ data class Drive(
 data class Registration(
     val id: String, val company: String, val title: String, val status: String,
     @SerializedName("applied_on") val appliedOn: String,
+    @SerializedName("drive_id") val driveId: String = "",
 )
 
 data class PlanTopic(val id: String, val week: Int, val topic: String, val done: Boolean)
