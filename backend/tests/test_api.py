@@ -267,7 +267,7 @@ def test_deadline_one_day_reminders_and_home(client, student, teacher):
     titles = {i["title"] for i in items}
     assert "Due tomorrow" in titles and "Registration closes tomorrow" in titles
     h = client.get("/home", headers=student).json()
-    assert h["drives"] == 1 and h["tasks"] == 1 and h["deadlines"] == 1 and "closes tomorrow" in h["banner"]
+    assert h["drives"] == 1 and h["tasks"] == 1 and h["deadlines"] == 2 and "closes tomorrow" in h["banner"]
     assert h["featured_drive"]["id"] == d["id"]
     client.post(f"/placement/drives/{d['id']}/register", headers=student)
     assert client.get("/home", headers=student).json()["banner"] is None
@@ -395,3 +395,85 @@ def test_drive_max_reappears_and_description(client, student, teacher):
 def test_teacher_experience_years(client, teacher):
     assert client.patch("/users/me", headers=teacher, json={"experience_years": 12}).json()["experience_years"] == 12
     assert client.patch("/users/me", headers=teacher, json={"experience_years": -1}).status_code == 422
+
+
+# ---------- cabin, directory, meetings, deadlines, chat docs, weak topic names, sender names
+def test_cabin_directory_search(client, student, teacher):
+    client.patch("/users/me", headers=teacher, json={"cabin": "33-201 cabin 2", "department": "CSE", "subjects": ["DBMS"],
+                                                     "designation": "Professor"})
+    r = client.get("/teachers?q=dbms", headers=student).json()
+    assert len(r) == 1 and r[0]["cabin"] == "33-201 cabin 2" and r[0]["full_name"] == "Prof T"
+    assert client.get("/teachers?q=zzz", headers=student).json() == []
+    assert len(client.get("/teachers?q=33-201", headers=student).json()) == 1
+
+
+def _tid(client, student):
+    return client.get("/teachers", headers=student).json()[0]["id"]
+
+
+def test_meeting_flow_with_notifications(client, student, teacher):
+    client.patch("/users/me", headers=teacher, json={"cabin": "33-201"})
+    tid = _tid(client, student)
+    day = (date.today() + timedelta(days=1)).isoformat()
+    assert client.post("/meetings", headers=student, json={"teacher_id": tid, "date": "2000-01-01", "time": "10:00"}).status_code == 422
+    assert client.post("/meetings", headers=student, json={"teacher_id": tid, "date": day, "time": "25:99"}).status_code == 422
+    m = client.post("/meetings", headers=student, json={"teacher_id": tid, "date": day, "time": "10:30", "purpose": "Project review"}).json()
+    assert m["status"] == "Pending"
+    assert client.post("/meetings", headers=student, json={"teacher_id": tid, "date": day, "time": "10:30"}).status_code == 409
+    t_notes = client.get("/notifications", headers=teacher).json()["items"]
+    assert any(n["title"] == "New meeting request" and n["by"] == "Stu Dent" for n in t_notes)
+    assert client.patch(f"/meetings/{m['id']}", headers=student, json={"status": "Accepted"}).status_code == 403
+    ok = client.patch(f"/meetings/{m['id']}", headers=teacher, json={"status": "Accepted", "time": "11:00", "note": "Bring report"}).json()
+    assert ok["status"] == "Accepted" and ok["time"] == "11:00"
+    s_notes = client.get("/notifications", headers=student).json()["items"]
+    conf = next(n for n in s_notes if n["title"] == "Meeting confirmed")
+    assert "11:00" in conf["body"] and "33-201" in conf["body"] and conf["by"] == "Prof T"
+    assert any(n["title"] == "Meeting tomorrow" for n in s_notes)  # reminder
+    other = signup(client, "s2@x.com", "student", "Other")
+    assert client.post("/meetings", headers=other, json={"teacher_id": tid, "date": day, "time": "11:00"}).status_code == 409
+    assert client.get("/meetings", headers=other).json() == []
+    assert client.patch(f"/meetings/{m['id']}", headers=student, json={"status": "Cancelled"}).json()["status"] == "Cancelled"
+    assert any(n["title"] == "Meeting cancelled" for n in client.get("/notifications", headers=teacher).json()["items"])
+    m2 = client.post("/meetings", headers=student, json={"teacher_id": tid, "date": day, "time": "12:00"}).json()
+    client.patch(f"/meetings/{m2['id']}", headers=teacher, json={"status": "Declined", "note": "Away"})
+    assert any(n["title"] == "Meeting declined" for n in client.get("/notifications", headers=student).json()["items"])
+
+
+def test_deadlines_only_next_two_days(client, student, teacher):
+    for days, title in ((0, "today"), (2, "in2"), (3, "in3"), (-1, "late")):
+        client.post("/tasks", headers=student, json={"title": title, "due": (date.today() + timedelta(days=days)).isoformat()})
+    client.post("/notices", headers=teacher, json={"title": "Form", "body": "x", "deadline": (date.today() + timedelta(days=1)).isoformat()})
+    items = client.get("/deadlines", headers=student).json()
+    assert [i["title"] for i in items if i["kind"] == "task"] == ["today", "in2"]
+    assert any(i["kind"] == "notice" and i["days_left"] == 1 for i in items)
+    assert client.get("/home", headers=student).json()["deadlines"] == len(items)
+
+
+def test_sender_name_on_publish_notifications(client, student, teacher):
+    drive(client, teacher)
+    client.post("/notices", headers=teacher, json={"title": "Hi", "body": "b"})
+    notes = client.get("/notifications", headers=student).json()["items"]
+    assert notes and all(n["by"] == "Prof T" for n in notes if n["kind"] in ("drive", "notice"))
+    assert client.get("/notices", headers=student).json()[0]["by"] == "Prof T"
+
+
+def test_chat_with_attached_upload_and_history(client, student):
+    doc = personal(client, student).json()
+    r = client.post("/chat/ask", headers=student, json={"question": "What do mitochondria generate?", "document_id": doc["id"]}).json()
+    assert r["grounded"] and r["document_title"] == "My Notes" and r["sources"][0]["doc_id"] == doc["id"]
+    follow = client.post("/chat/ask", headers=student, json={"question": "chloroplasts energy", "session_id": r["session_id"]}).json()
+    assert follow["document_id"] == doc["id"]
+    hist = client.get("/chat/sessions", headers=student).json()
+    assert hist[0]["document_title"] == "My Notes"
+    other = signup(client, "o2@x.com")
+    assert client.post("/chat/ask", headers=other, json={"question": "mitochondria", "document_id": doc["id"]}).status_code == 404
+
+
+def test_weak_topics_use_names_not_page_numbers(client, student):
+    text = "Normalization\nFirst normal form removes repeating groups from relational tables. Second normal form removes partial dependencies on keys."
+    doc = client.post("/documents/personal", headers=student, data={"title": "DB"},
+                      files={"file": ("db.txt", text.encode(), "text/plain")}).json()
+    q = client.post("/practice/quizzes", headers=student, json={"document_id": doc["id"], "num_questions": 3}).json()
+    att = client.post(f"/practice/quizzes/{q['id']}/attempts", headers=student, json={"answers": {}}).json()
+    assert att["weak_topics"] and all(not w["topic"].lower().startswith("page") for w in att["weak_topics"])
+    assert att["weak_topics"][0]["topic"] == "Normalization"

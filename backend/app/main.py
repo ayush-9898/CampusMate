@@ -103,7 +103,7 @@ TEACHER_REQUIRED = ["full_name", "employee_id", "phone", "designation", "departm
 
 def _completion(u: dict) -> int:
     req = STUDENT_REQUIRED if u["role"] == "student" else TEACHER_REQUIRED
-    extra = ["skills", "github"] if u["role"] == "student" else ["qualification", "subjects", "experience_years"]
+    extra = ["skills", "github"] if u["role"] == "student" else ["qualification", "subjects", "experience_years", "cabin"]
     keys = req + extra
     filled = sum(1 for k in keys if u.get(k) not in (None, "", []))
     return round(100 * filled / len(keys))
@@ -123,7 +123,7 @@ def patch_me(body: ProfilePatch, user: dict = Depends(auth.current_user)):
                        "specialization", "graduation_year", "cgpa", "backlogs", "reappears", "skills", "languages",
                        "tools", "soft_skills", "preferred_roles", "github", "linkedin", "portfolio"}
     allowed_teacher = {"full_name", "phone", "department", "employee_id", "designation", "institutional_email",
-                       "qualification", "research", "experience_years", "subjects"}
+                       "qualification", "research", "experience_years", "subjects", "cabin"}
     allowed = allowed_student if user["role"] == "student" else allowed_teacher
     bad = set(fields) - allowed
     if bad:
@@ -146,7 +146,7 @@ def change_role(body: RoleChangeIn, user: dict = Depends(auth.current_user)):
                     "backlogs", "reappears", "skills", "languages", "tools", "soft_skills", "preferred_roles",
                     "github", "linkedin", "portfolio"}
     teacher_only = {"employee_id", "designation", "institutional_email", "qualification", "research",
-                    "experience_years", "subjects"}
+                    "experience_years", "subjects", "cabin"}
     drop = student_only if body.role == "teacher" else teacher_only
     user = {k: v for k, v in user.items() if k not in drop}
     user["role"] = body.role
@@ -182,8 +182,12 @@ def get_photo(filename: str):
 
 
 # ---------------------------------------------------------------- notifications helper
-def notify(title: str, body: str, kind: str, audience: str = "student", user_id: Optional[str] = None):
-    n = {"id": new_id(), "title": title, "body": body, "kind": kind, "audience": audience, "user_id": user_id,
+def display_name(u: dict) -> str:
+    return (u.get("full_name") or u.get("email") or "Faculty").strip()
+
+
+def notify(title: str, body: str, kind: str, audience: str = "student", user_id: Optional[str] = None, by: Optional[str] = None):
+    n = {"id": new_id(), "title": title, "body": body, "kind": kind, "audience": audience, "user_id": user_id, "by": by,
          "created_at": now(), "read_by": []}
     get_store().set("notifications", n["id"], n)
     return n
@@ -206,6 +210,10 @@ def notifications(user: dict = Depends(auth.current_user)):
             out.append({"id": f"drive_{d['id']}", "title": "Registration closes tomorrow", "body": f"{d['company']} - {d['title']}", "kind": "deadline", "read": False, "created_at": now()})
         for nt in s.list("notices", lambda n: n.get("deadline") and placement.parse_date(n["deadline"]) == tomorrow):
             out.append({"id": f"notice_{nt['id']}", "title": "Notice deadline tomorrow", "body": nt["title"], "kind": "deadline", "read": False, "created_at": now()})
+    mine = "student_id" if user["role"] == "student" else "teacher_id"
+    for m in s.list("meetings", lambda m: m[mine] == user["id"] and m["status"] == "Accepted" and placement.parse_date(m["date"]) == tomorrow):
+        who = m["teacher_name"] if user["role"] == "student" else m["student_name"]
+        out.append({"id": f"meet_{m['id']}", "title": "Meeting tomorrow", "body": f"{who} at {m['time']}", "kind": "deadline", "read": False, "created_at": now()})
     out.sort(key=lambda n: n["created_at"], reverse=True)
     return {"unread": sum(1 for n in out if not n["read"]), "items": out}
 
@@ -243,11 +251,13 @@ async def upload_doc(file: UploadFile = File(...), title: str = Form(""), doc_ty
     dest.write_bytes(data)
     try:
         doc = rag.ingest_file(dest, title or None, doc_type, uploader=user["id"], audience=audience)
+        doc["uploader_name"] = display_name(user)
+        get_store().set("documents", doc["id"], doc)
     except Exception:
         dest.unlink(missing_ok=True)
         raise HTTPException(422, "Couldn't read this file. Is it a valid PDF, TXT or PPTX?")
     if audience in ("all", "student"):
-        notify("New document uploaded", doc["title"], "document", "student")
+        notify("New document uploaded", doc["title"], "document", "student", by=display_name(user))
     return rag.public_doc(doc)
 
 
@@ -321,18 +331,26 @@ def chat_ask(body: AskIn, user: dict = Depends(auth.current_user)):
         raise HTTPException(403, "Not your chat")
     if not chat:
         chat = {"id": new_id(), "user_id": user["id"], "title": body.question[:50], "messages": [], "created_at": now()}
-    res = rag.answer(body.question, user["role"])
+    doc_id = body.document_id or chat.get("document_id")
+    only = None
+    if doc_id:
+        only = s.get("documents", doc_id)
+        if not only or not rag.visible(only, user["role"], user["id"]):
+            raise HTTPException(404, "Attached document not found")
+        chat["document_id"], chat["document_title"] = doc_id, only["title"]
+    res = rag.answer(body.question, user["role"], only=only)
     chat["messages"] += [{"role": "user", "text": body.question, "at": now()},
                          {"role": "assistant", "text": res["answer"], "sources": res["sources"], "at": now()}]
     s.set("chats", chat["id"], chat)
-    return {"session_id": chat["id"], **res}
+    return {"session_id": chat["id"], "document_id": chat.get("document_id"), "document_title": chat.get("document_title"), **res}
 
 
 @app.get("/chat/sessions")
 def chat_sessions(user: dict = Depends(auth.current_user)):
     rows = get_store().list("chats", lambda c: c["user_id"] == user["id"])
     rows.sort(key=lambda c: c["created_at"], reverse=True)
-    return [{"id": c["id"], "title": c["title"], "created_at": c["created_at"], "count": len(c["messages"])} for c in rows]
+    return [{"id": c["id"], "title": c["title"], "created_at": c["created_at"], "count": len(c["messages"]),
+             "document_title": c.get("document_title")} for c in rows]
 
 
 @app.get("/chat/sessions/{sid}")
@@ -382,9 +400,9 @@ def drives(category: Optional[str] = None, q: Optional[str] = None, user: dict =
 def create_drive(body: DriveIn, user: dict = Depends(auth.require_teacher)):
     if not placement.parse_date(body.deadline):
         raise HTTPException(422, "deadline must be YYYY-MM-DD")
-    d = {**body.model_dump(), "id": new_id(), "created_by": user["id"], "created_at": now()}
+    d = {**body.model_dump(), "id": new_id(), "created_by": user["id"], "created_by_name": display_name(user), "created_at": now()}
     get_store().set("placement_drives", d["id"], d)
-    notify("New placement drive", f"{d['company']} - {d['title']} (deadline {d['deadline']})", "drive", "student")
+    notify("New placement drive", f"{d['company']} - {d['title']} (deadline {d['deadline']})", "drive", "student", by=display_name(user))
     return d
 
 
@@ -566,10 +584,10 @@ def post_notice(body: NoticeIn, user: dict = Depends(auth.require_teacher)):
     if body.deadline and not placement.parse_date(body.deadline):
         raise HTTPException(422, "deadline must be YYYY-MM-DD")
     s = get_store()
-    notice = {"id": new_id(), **body.model_dump(), "created_by": user["id"], "created_at": now()}
+    notice = {"id": new_id(), **body.model_dump(), "created_by": user["id"], "created_by_name": display_name(user), "created_at": now()}
     s.set("notices", notice["id"], notice)
     note = body.body[:200] + (f" (Deadline: {body.deadline})" if body.deadline else "")
-    notify(body.title, note, body.kind, "student")
+    notify(body.title, note, body.kind, "student", by=display_name(user))
     proposals = extract_actions(body.title, body.body, body.deadline)
     for st in s.list("students"):
         for p in proposals:
@@ -586,7 +604,7 @@ def list_notices(user: dict = Depends(auth.current_user)):
     for n in get_store().list("notices"):
         dl = placement.parse_date(n["deadline"]) if n.get("deadline") else None
         out.append({"id": n["id"], "title": n["title"], "body": n.get("body", ""), "kind": n.get("kind", "notice"),
-                    "deadline": n.get("deadline"), "days_left": (dl - today).days if dl else None,
+                    "deadline": n.get("deadline"), "days_left": (dl - today).days if dl else None, "by": n.get("created_by_name"),
                     "created_at": n["created_at"]})
     out.sort(key=lambda n: n["created_at"], reverse=True)
     return out
@@ -661,6 +679,41 @@ def resolve_proposal(pid: str, action: str, user: dict = Depends(auth.require_st
 
 
 # ---------------------------------------------------------------- home
+DEADLINE_DAYS = 2
+
+
+def _deadline_items(user: dict) -> list[dict]:
+    """Everything a student must act on within the next 2 days: tasks, notice deadlines, open drives, meetings."""
+    st, today = get_store(), date.today()
+    limit = today + timedelta(days=DEADLINE_DAYS)
+
+    def inside(iso) -> Optional[int]:
+        d = placement.parse_date(iso) if iso else None
+        return (d - today).days if d and today <= d <= limit else None
+
+    out = []
+    for t in st.list("tasks", lambda t: t["user_id"] == user["id"] and t["status"] == "Pending"):
+        if (n := inside(t.get("due"))) is not None:
+            out.append({"id": t["id"], "kind": "task", "title": t["title"], "due": t["due"], "days_left": n, "detail": f"{t['priority']} priority"})
+    for nt in st.list("notices"):
+        if (n := inside(nt.get("deadline"))) is not None:
+            out.append({"id": nt["id"], "kind": "notice", "title": nt["title"], "due": nt["deadline"], "days_left": n, "detail": nt.get("created_by_name") or "Notice"})
+    regs = {r["drive_id"] for r in st.list("registrations", lambda r: r["user_id"] == user["id"])}
+    for d in st.list("placement_drives"):
+        if d["id"] not in regs and (n := inside(d["deadline"])) is not None:
+            out.append({"id": d["id"], "kind": "drive", "title": f"{d['company']} - {d['title']}", "due": d["deadline"], "days_left": n, "detail": "Registration closes"})
+    for m in st.list("meetings", lambda m: m["student_id"] == user["id"] and m["status"] == "Accepted"):
+        if (n := inside(m["date"])) is not None:
+            out.append({"id": m["id"], "kind": "meeting", "title": f"Meeting with {m['teacher_name']}", "due": m["date"], "days_left": n, "detail": f"at {m['time']}"})
+    out.sort(key=lambda x: (x["days_left"], x["title"]))
+    return out
+
+
+@app.get("/deadlines")
+def deadlines(user: dict = Depends(auth.require_student)):
+    return _deadline_items(user)
+
+
 @app.get("/home")
 def home(user: dict = Depends(auth.require_student)):
     s = get_store()
@@ -672,10 +725,111 @@ def home(user: dict = Depends(auth.require_student)):
     featured = next((d for d in elig if d["id"] not in reg_ids), elig[0] if elig else None)
     my_tasks = s.list("tasks", lambda t: t["user_id"] == user["id"] and t["status"] == "Pending")
     tomorrow = (date.today() + timedelta(days=1))
-    deadlines = [t for t in my_tasks if t.get("due") and placement.parse_date(t["due"]) and placement.parse_date(t["due"]) <= tomorrow + timedelta(days=6)]
+    deadlines = _deadline_items(user)
     closing = next((d for d in open_drives if placement.parse_date(d["deadline"]) == tomorrow and d["id"] not in reg_ids), None)
     return {"name": user.get("full_name"), "photo_url": user.get("photo_url"), "drives": len(elig), "tasks": len(my_tasks),
             "deadlines": len(deadlines),
             "banner": f"{closing['company']} registration closes tomorrow" if closing else None,
             "featured_drive": _drive_view(featured, user, reg_ids, plans) if featured else None,
             "unread": notifications(user)["unread"]}
+
+
+# ---------------------------------------------------------------- faculty directory
+def _teacher_card(t: dict) -> dict:
+    keys = ["id", "full_name", "department", "designation", "cabin", "subjects", "experience_years", "qualification",
+            "photo_url", "institutional_email"]
+    return {k: t.get(k) for k in keys}
+
+
+@app.get("/teachers")
+def teachers(q: Optional[str] = None, user: dict = Depends(auth.current_user)):
+    """Searchable faculty directory (name, department, subject, designation or cabin)."""
+    rows = [t for t in get_store().list("teachers") if t.get("full_name")]
+    if q and q.strip():
+        needle = q.strip().lower()
+
+        def hay(t):
+            return " ".join(str(x) for x in [t.get("full_name"), t.get("department"), t.get("designation"), t.get("cabin"),
+                                            " ".join(t.get("subjects") or [])] if x).lower()
+        rows = [t for t in rows if needle in hay(t)]
+    rows.sort(key=lambda t: t["full_name"].lower())
+    return [_teacher_card(t) for t in rows]
+
+
+# ---------------------------------------------------------------- meetings
+def _slot_taken(teacher_id: str, d: str, t: str, ignore: Optional[str] = None) -> bool:
+    return bool(get_store().list("meetings", lambda m: m["teacher_id"] == teacher_id and m["date"] == d and m["time"] == t
+                                 and m["status"] == "Accepted" and m["id"] != ignore))
+
+
+def _fmt_when(d: str, t: str) -> str:
+    dd = placement.parse_date(d)
+    return f"{dd.strftime('%d %b %Y')} at {t}" if dd else f"{d} at {t}"
+
+
+@app.post("/meetings")
+def request_meeting(body: MeetingIn, user: dict = Depends(auth.require_student)):
+    s = get_store()
+    teacher = s.get("teachers", body.teacher_id)
+    if not teacher:
+        raise HTTPException(404, "Teacher not found")
+    d = placement.parse_date(body.date)
+    if not d or d < date.today():
+        raise HTTPException(422, "Pick today or a future date")
+    if s.list("meetings", lambda m: m["student_id"] == user["id"] and m["teacher_id"] == teacher["id"]
+              and m["date"] == body.date and m["time"] == body.time and m["status"] in ("Pending", "Accepted")):
+        raise HTTPException(409, "You already requested this slot")
+    if _slot_taken(teacher["id"], body.date, body.time):
+        raise HTTPException(409, "The teacher already has a meeting at that time. Pick another slot.")
+    m = {"id": new_id(), "student_id": user["id"], "student_name": display_name(user), "teacher_id": teacher["id"],
+         "teacher_name": display_name(teacher), "cabin": teacher.get("cabin"), "date": body.date, "time": body.time,
+         "purpose": body.purpose.strip()[:300], "status": "Pending", "note": "", "created_at": now()}
+    s.set("meetings", m["id"], m)
+    notify("New meeting request", f"{m['student_name']} wants to meet on {_fmt_when(m['date'], m['time'])}"
+           + (f": {m['purpose']}" if m["purpose"] else ""), "meeting", "teacher", user_id=teacher["id"], by=m["student_name"])
+    return m
+
+
+@app.get("/meetings")
+def my_meetings(user: dict = Depends(auth.current_user)):
+    key = "student_id" if user["role"] == "student" else "teacher_id"
+    rows = get_store().list("meetings", lambda m: m[key] == user["id"])
+    rows.sort(key=lambda m: (m["date"], m["time"]))
+    return rows
+
+
+@app.patch("/meetings/{mid}")
+def update_meeting(mid: str, body: MeetingPatch, user: dict = Depends(auth.current_user)):
+    s = get_store()
+    m = s.get("meetings", mid)
+    if not m or user["id"] not in (m["student_id"], m["teacher_id"]):
+        raise HTTPException(404, "Meeting not found")
+    if m["status"] in ("Declined", "Cancelled"):
+        raise HTTPException(409, f"This meeting is already {m['status'].lower()}")
+    if user["role"] == "student":
+        if body.status != "Cancelled":
+            raise HTTPException(403, "Students can only cancel a meeting")
+        m["status"] = "Cancelled"
+        s.set("meetings", mid, m)
+        notify("Meeting cancelled", f"{m['student_name']} cancelled the meeting on {_fmt_when(m['date'], m['time'])}",
+               "meeting", "teacher", user_id=m["teacher_id"], by=m["student_name"])
+        return m
+    if body.status == "Cancelled":
+        raise HTTPException(403, "Use Decline to turn down a request")
+    if body.status == "Accepted":
+        d, t = body.date or m["date"], body.time or m["time"]
+        pd = placement.parse_date(d)
+        if not pd or pd < date.today():
+            raise HTTPException(422, "Pick today or a future date")
+        if _slot_taken(m["teacher_id"], d, t, ignore=mid):
+            raise HTTPException(409, "You already have an accepted meeting at that time")
+        m.update(date=d, time=t, status="Accepted", note=body.note.strip()[:300])
+        where = f" in cabin {m['cabin']}" if m.get("cabin") else ""
+        notify("Meeting confirmed", f"{m['teacher_name']} accepted: {_fmt_when(d, t)}{where}"
+               + (f". Note: {m['note']}" if m["note"] else ""), "meeting", "student", user_id=m["student_id"], by=m["teacher_name"])
+    else:
+        m.update(status="Declined", note=body.note.strip()[:300])
+        notify("Meeting declined", f"{m['teacher_name']} can't meet on {_fmt_when(m['date'], m['time'])}"
+               + (f". {m['note']}" if m["note"] else ""), "meeting", "student", user_id=m["student_id"], by=m["teacher_name"])
+    s.set("meetings", mid, m)
+    return m

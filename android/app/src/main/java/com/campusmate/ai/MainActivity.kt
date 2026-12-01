@@ -19,6 +19,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -54,7 +55,8 @@ fun Root(vm: AppViewModel = viewModel()) {
         AnimatedContent(st.gate, label = "gate", transitionSpec = { fadeIn(tween(350)) togetherWith fadeOut(tween(200)) }) { gate ->
             when (gate) {
                 Gate.Loading -> Box(Modifier.fillMaxSize().background(BgGradient), Alignment.Center) {
-                    Icon(Icons.Default.School, null, tint = Blue, modifier = Modifier.size(72.dp).pulse(1f, 1.15f))
+                    androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.app_logo), "CampusMate AI",
+                        Modifier.size(96.dp).clip(androidx.compose.foundation.shape.CircleShape).pulse(1f, 1.12f))
                 }
                 Gate.SignedOut -> AuthScreen(vm, st)
                 Gate.Onboarding -> ProfileCreationScreen(vm, st)
@@ -110,13 +112,16 @@ private fun MainShell(vm: AppViewModel, st: UiState) {
                 composable("placements") { PlacementsScreen(vm, st) { id -> nav.navigate("plan/$id") } }
                 composable("ailab") { AiLabScreen(st, ::go) }
                 composable("notices") { NoticesScreen(vm, st) { nav.popBackStack() } }
+                composable("faculty") { FacultyDirectoryScreen(vm, st, { nav.popBackStack() }) { nav.navigate("meetings") } }
+                composable("meetings") { MeetingsScreen(vm, st) { nav.popBackStack() } }
+                composable("deadlines") { DeadlinesScreen(vm, st, { nav.popBackStack() }, ::go) }
                 composable("doc/{id}") { e -> DocReaderScreen(vm, st, e.arguments?.getString("id") ?: "") { nav.popBackStack() } }
                 composable("rooms") { RoomsScreen(vm, st) }
                 composable("profile") { ProfileScreen(vm, st) { nav.navigate("editprofile") } }
                 composable("chat") { ChatScreen(vm, st) { nav.popBackStack() } }
                 composable("practice") { PracticeScreen(vm, st) { nav.popBackStack() } }
                 composable("documents") { DocumentsScreen(st, { nav.popBackStack() }) { id -> nav.navigate("doc/$id") } }
-                composable("tasks") { TasksScreen(vm, st, { nav.popBackStack() }, { nav.navigate("notifications") }, { nav.navigate("notices") }) }
+                composable("tasks") { TasksScreen(vm, st, { nav.popBackStack() }) { nav.navigate("notifications") } }
                 composable("notifications") { NotificationsScreen(vm, st) { nav.popBackStack() } }
                 composable("publish") { FacultyPublishScreen(vm, st) { nav.popBackStack() } }
                 composable("editprofile") { EditProfileScreen(vm, st) { nav.popBackStack() } }
@@ -145,5 +150,19 @@ private fun FacultyHome(st: UiState, go: (String) -> Unit) {
             StatTile(Icons.Default.BusinessCenter, Purple, PurpleSoft, st.drives.size, "Drives", Modifier.weight(1f)) { go("placements") }
             StatTile(Icons.Default.Campaign, Green, GreenSoft, st.notices.size, "Notices", Modifier.weight(1f)) { go("notices") }
         } }
+        Spacer(Modifier.height(12.dp))
+        StaggerIn(2) {
+            val waiting = st.meetings.count { it.status == "Pending" }
+            GlassCard(Modifier.fillMaxWidth(), onClick = { go("meetings") }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.EventAvailable, null, tint = Orange); Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Meeting requests", style = MaterialTheme.typography.titleMedium)
+                        Text(if (waiting > 0) "$waiting waiting for your reply" else "Students can request time from the Faculty tab", color = Muted)
+                    }
+                    if (waiting > 0) Chip("$waiting", bg = OrangeSoft, fg = Orange)
+                }
+            }
+        }
     }
 }

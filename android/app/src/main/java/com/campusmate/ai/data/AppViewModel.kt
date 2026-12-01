@@ -54,6 +54,12 @@ data class UiState(
     val docs: List<Doc> = emptyList(),
     val notices: List<Notice> = emptyList(),
     val docText: DocText? = null,
+    val teachers: List<Teacher> = emptyList(),
+    val meetings: List<Meeting> = emptyList(),
+    val deadlines: List<DeadlineItem> = emptyList(),
+    val chatSessions: List<ChatSession> = emptyList(),
+    val chatDocId: String? = null,
+    val chatDocTitle: String? = null,
     val docLoading: Boolean = false,
     val tasks: Tasks? = null,
     val proposals: List<Proposal> = emptyList(),
@@ -152,10 +158,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         launchSafe {
             _s.update { it.copy(notifs = api.notifications(), docs = api.documents()) }
             runCatching { api.notices() }.onSuccess { n -> _s.update { it.copy(notices = n) } }
+            runCatching { api.meetings() }.onSuccess { m -> _s.update { it.copy(meetings = m) } }
             announceDue()
             if (student) {
                 _s.update { it.copy(home = api.home(), tasks = api.tasks(), proposals = api.proposals(),
                     registrations = api.registrations()) }
+                runCatching { api.deadlines() }.onSuccess { d -> _s.update { it.copy(deadlines = d) } }
                 loadDrives(null, null)
                 runCatching { api.attempts() }.onSuccess { a -> _s.update { it.copy(weak = a.weak, avgScore = a.average) } }
             } else loadDrives(null, null)
@@ -253,21 +261,37 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- notifications
     fun openNotifs() = launchSafe { _s.update { it.copy(notifs = api.notifications()) } }
-    fun markRead(id: String) = launchSafe { if (!id.startsWith("due_") && !id.startsWith("drive_") && !id.startsWith("notice_")) api.readNotif(id); openNotifs() }
+    fun markRead(id: String) = launchSafe { if (!id.startsWith("due_") && !id.startsWith("drive_") && !id.startsWith("notice_") && !id.startsWith("meet_")) api.readNotif(id); openNotifs() }
 
-    // ---- chat
+    // ---- chat (optionally grounded in a file the user uploads, with saved history)
     fun ask(question: String) {
         if (question.isBlank()) return
         _s.update { it.copy(chat = it.chat + ChatMsg("user", question), thinking = true, followups = emptyList()) }
         launchSafe {
             try {
-                val r = api.ask(AskBody(question, _s.value.sessionId))
+                val r = api.ask(AskBody(question, _s.value.sessionId, _s.value.chatDocId))
                 _s.update { it.copy(chat = it.chat + ChatMsg("assistant", r.answer, r.sources),
-                    followups = r.followups, sessionId = r.sessionId) }
+                    followups = r.followups, sessionId = r.sessionId,
+                    chatDocId = r.documentId ?: it.chatDocId, chatDocTitle = r.documentTitle ?: it.chatDocTitle) }
+                loadSessions()
             } finally { _s.update { it.copy(thinking = false) } }
         }
     }
-    fun newChat() = _s.update { it.copy(chat = emptyList(), sessionId = null, followups = emptyList()) }
+    fun newChat() = _s.update { it.copy(chat = emptyList(), sessionId = null, followups = emptyList(), chatDocId = null, chatDocTitle = null) }
+    fun attachToChat(uri: Uri) = uploadPersonalDoc(uri) { doc ->
+        _s.update { it.copy(chatDocId = doc.id, chatDocTitle = doc.title, info = "Attached \"${doc.title}\". Ask anything about it.") }
+    }
+    fun detachChatDoc() = _s.update { it.copy(chatDocId = null, chatDocTitle = null) }
+    fun loadSessions() { viewModelScope.launch { runCatching { api.sessions() }.onSuccess { s -> _s.update { it.copy(chatSessions = s) } } } }
+    fun openSession(id: String) = launchSafe {
+        val c = api.session(id)
+        _s.update { it.copy(chat = c.messages, sessionId = c.id, followups = emptyList(), chatDocId = c.documentId, chatDocTitle = c.documentTitle) }
+    }
+    fun deleteSession(id: String) = launchSafe {
+        api.deleteSession(id)
+        if (_s.value.sessionId == id) newChat()
+        _s.update { it.copy(chatSessions = api.sessions()) }
+    }
 
     // ---- practice
     fun startQuiz(docId: String, n: Int, difficulty: String) = launchSafe(true) {
@@ -321,5 +345,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
     private suspend fun reloadTasks() {
         _s.update { it.copy(tasks = api.tasks(), proposals = api.proposals(), home = api.home()) }
+        runCatching { api.deadlines() }.onSuccess { d -> _s.update { it.copy(deadlines = d) } }
+    }
+
+    // ---- faculty directory + meetings
+    fun refreshDeadlines() = launchSafe { _s.update { it.copy(deadlines = api.deadlines()) } }
+    fun loadTeachers(q: String?) = launchSafe { _s.update { it.copy(teachers = api.teachers(q?.ifBlank { null })) } }
+    fun loadMeetings() = launchSafe { _s.update { it.copy(meetings = api.meetings()) } }
+    fun requestMeeting(teacherId: String, date: String, time: String, purpose: String, onDone: () -> Unit = {}) = launchSafe(true) {
+        api.requestMeeting(MeetingBody(teacherId, date, time, purpose))
+        _s.update { it.copy(meetings = api.meetings(), info = "Request sent. You'll be notified when the teacher responds.") }
+        onDone()
+    }
+    fun respondMeeting(id: String, status: String, date: String? = null, time: String? = null, note: String = "") = launchSafe {
+        api.updateMeeting(id, MeetingPatchBody(status, date, time, note))
+        _s.update { it.copy(meetings = api.meetings(), info = when (status) {
+            "Accepted" -> "Meeting accepted. The student has been notified."; "Declined" -> "Request declined."; else -> "Meeting cancelled." }) }
     }
 }

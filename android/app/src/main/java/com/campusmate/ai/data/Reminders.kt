@@ -51,21 +51,23 @@ object Reminders {
 
     /** Posts a system notification for each deadline item not yet announced today. */
     fun announce(ctx: Context, items: List<Notif>) {
-        val due = items.filter { it.kind == "deadline" }
+        // deadlines repeat once per day while still due; meeting updates are announced exactly once
+        val due = items.filter { it.kind == "deadline" || (it.kind == "meeting" && !it.read) }
         if (due.isEmpty()) return
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         ensureChannel(ctx)
         val sp = Network.store.prefs
         val today = LocalDate.now().toString()
-        val seen = sp.getStringSet("announced", emptySet())!!.filter { it.endsWith("|$today") }.toMutableSet()
+        val seen = sp.getStringSet("announced", emptySet())!!.filter { it.endsWith("|$today") || it.endsWith("|once") }.toMutableSet()
         val open = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         due.forEach { n ->
-            val key = "${n.id}|$today"
+            val key = "${n.id}|${if (n.kind == "meeting") "once" else today}"
             if (key in seen) return@forEach
             val note = NotificationCompat.Builder(ctx, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_reminder).setContentTitle(n.title).setContentText(n.body)
+                .setSubText(n.by?.let { "From $it" })
                 .setStyle(NotificationCompat.BigTextStyle().bigText(n.body))
                 .setPriority(NotificationCompat.PRIORITY_HIGH).setCategory(NotificationCompat.CATEGORY_REMINDER)
                 .setAutoCancel(true).setContentIntent(open).build()

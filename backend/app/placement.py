@@ -84,17 +84,31 @@ def _clean(rows):
         try:
             out.append({"id": f"q{i}", "q": r["q"], "options": list(r["options"])[:4], "answer": int(r["answer"]),
                         "explanation": r.get("explanation", ""), "page": int(r.get("page", 1)),
-                        "topic": r.get("topic", "General")})
+                        "topic": r.get("topic") if r.get("topic") and not re.fullmatch(r"(?i)pages?\s*\d*", str(r.get("topic"))) else "General"})
         except Exception:
             continue
     return out
+
+
+def page_topic(chunks: list[dict], page: int) -> str:
+    """A human topic name for a page: its heading line when there is one, else its most telling keywords."""
+    text = "".join(c["text"] for c in chunks if c["page"] == page)
+    first = next((ln.strip(" \u2022-*#") for ln in text.split("\n") if ln.strip()), "")
+    if 3 <= len(first) <= 70 and not first.endswith((".", ",", ";")) and len(first.split()) <= 9:
+        return first[:60]
+    freq: dict[str, int] = {}
+    for w in tokens(text):
+        if len(w) > 4 and not w.isdigit():
+            freq[w] = freq.get(w, 0) + 1
+    top = [w.capitalize() for w, _ in sorted(freq.items(), key=lambda kv: (-kv[1], kv[0]))[:2]]
+    return " & ".join(top) if top else "General"
 
 
 def _cloze(chunks: list[dict], n: int) -> list[dict]:
     rng = random.Random(7)
     cands = []
     for c in chunks:
-        for s in re.split(r"(?<=[.!?])\s+", c["text"]):
+        for s in re.split(r"(?<=[.!?])\s+", c["text"].replace("\n", " ")):
             words = [w for w in re.findall(r"[A-Za-z][A-Za-z\-]{5,}", s)]
             if len(s) > 40 and words:
                 cands.append((s.strip(), words, c["page"]))
@@ -110,7 +124,7 @@ def _cloze(chunks: list[dict], n: int) -> list[dict]:
         opts = rng.sample(distract, 3) + [ans.lower()]
         rng.shuffle(opts)
         qs.append({"id": f"q{len(qs)}", "q": s.replace(ans, "_____", 1), "options": opts, "answer": opts.index(ans.lower()),
-                   "explanation": f"The source text says: \"{s}\"", "page": page, "topic": f"Page {page}"})
+                   "explanation": f"The source text says: \"{s}\"", "page": page, "topic": page_topic(chunks, page)})
     return qs
 
 

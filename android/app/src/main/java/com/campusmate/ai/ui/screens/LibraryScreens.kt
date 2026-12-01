@@ -1,9 +1,12 @@
 package com.campusmate.ai.ui.screens
 
 import androidx.compose.animation.*
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -57,6 +60,7 @@ fun NoticeCard(n: Notice, modifier: Modifier = Modifier, expanded: Boolean = fal
                 Text(n.title, fontWeight = FontWeight.Bold, maxLines = if (expanded) 5 else 1, overflow = TextOverflow.Ellipsis)
                 if (n.body.isNotBlank()) Text(n.body, color = Muted, fontSize = 12.sp, maxLines = if (expanded) 30 else 2, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp))
+                n.by?.takeIf { it.isNotBlank() }?.let { Text("Posted by $it", color = Blue, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 4.dp)) }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (n.deadline != null) {
@@ -67,6 +71,33 @@ fun NoticeCard(n: Notice, modifier: Modifier = Modifier, expanded: Boolean = fal
                 }
             }
             if (onDelete != null) IconButton(onDelete) { Icon(Icons.Default.Delete, "Delete notice", tint = Muted) }
+        }
+    }
+}
+
+/** Home carousel: notices slide automatically every few seconds; touching it pauses the slideshow. */
+@Composable
+fun NoticePager(notices: List<Notice>, onClick: () -> Unit) {
+    val items = notices.take(6)
+    if (items.size == 1) { NoticeCard(items[0], onClick = onClick); return }
+    val pager = androidx.compose.foundation.pager.rememberPagerState { items.size }
+    val dragged by pager.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(items.size, dragged) {
+        if (!dragged) while (true) {
+            kotlinx.coroutines.delay(4000)
+            pager.animateScrollToPage((pager.currentPage + 1) % items.size, animationSpec = androidx.compose.animation.core.tween(600))
+        }
+    }
+    Column {
+        androidx.compose.foundation.pager.HorizontalPager(pager, Modifier.fillMaxWidth(), pageSpacing = 10.dp, key = { items[it].id }) { i ->
+            NoticeCard(items[i], onClick = onClick)
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.Center) {
+            items.indices.forEach { i ->
+                val on = pager.currentPage == i
+                val w by animateDpAsState(if (on) 20.dp else 7.dp, label = "dot")
+                Box(Modifier.padding(horizontal = 3.dp).height(7.dp).width(w).clip(RoundedCornerShape(50)).background(if (on) Blue else Blue.copy(alpha = .25f)))
+            }
         }
     }
 }
@@ -106,7 +137,7 @@ fun DocRow(d: Doc, onClick: (() -> Unit)? = null) {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(d.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${d.docType.replace('_', ' ')} · ${d.pages} ${if (d.isSlides) "slides" else "pages"}", color = Muted, fontSize = 12.sp)
+                Text(listOfNotNull("${d.docType.replace('_', ' ')} · ${d.pages} ${if (d.isSlides) "slides" else "pages"}", d.uploaderName?.let { "by $it" }).joinToString(" · "), color = Muted, fontSize = 12.sp)
             }
             if (onClick != null) Icon(Icons.Default.ChevronRight, null, tint = Muted)
         }
@@ -137,35 +168,98 @@ fun DocumentsScreen(st: UiState, onBack: () -> Unit, open: (String) -> Unit) {
     }
 }
 
-/** In-app reader: shows the extracted text page by page (or slide by slide) so any file type is readable. */
+// ===================================================================== structured reader
+private sealed interface Block {
+    data class Heading(val text: String) : Block
+    data class Bullet(val text: String, val level: Int) : Block
+    data class Para(val text: String) : Block
+}
+
+private val BULLET = Regex("^([\u2022\u25AA\u25CF\u25E6\u2013*-]|\\d{1,2}[.)])\\s+(.+)$")
+
+private fun looksLikeHeading(t: String, startsBlock: Boolean): Boolean {
+    if (t.length > 70 || t.endsWith(".") || t.endsWith(",") || t.endsWith(";")) return false
+    if (t.split(" ").size > 9) return false
+    val letters = t.filter { it.isLetter() }
+    val shouting = letters.length >= 4 && letters.all { it.isUpperCase() }
+    return shouting || t.endsWith(":") || startsBlock
+}
+
+/** Turns raw page text (line breaks preserved by the server) into headings, bullets and merged paragraphs. */
+private fun parseBlocks(text: String): List<Block> {
+    val out = mutableListOf<Block>()
+    val para = StringBuilder()
+    fun flush() { if (para.isNotBlank()) out += Block.Para(para.toString().trim()); para.clear() }
+    var startsBlock = true
+    text.split("\n").forEach { raw ->
+        val t = raw.trim()
+        if (t.isEmpty()) { flush(); startsBlock = true; return@forEach }
+        val bullet = BULLET.matchEntire(t)
+        when {
+            bullet != null -> { flush(); out += Block.Bullet(bullet.groupValues[2], (raw.length - raw.trimStart().length) / 4) }
+            looksLikeHeading(t, startsBlock) && para.isEmpty() -> out += Block.Heading(t.trimEnd(':'))
+            else -> { if (para.isNotEmpty()) para.append(' '); para.append(t) }
+        }
+        startsBlock = bullet != null || out.lastOrNull() is Block.Heading
+    }
+    flush()
+    return out
+}
+
+private fun pageTitle(blocks: List<Block>, n: Int, unit: String): String =
+    (blocks.firstOrNull() as? Block.Heading)?.text ?: "$unit $n"
+
+/** In-app reader: contents list, in-document search, and each page/slide laid out with headings, bullets and paragraphs. */
 @Composable
 fun DocReaderScreen(vm: AppViewModel, st: UiState, id: String, onBack: () -> Unit) {
     LaunchedEffect(id) { vm.openDoc(id) }
     DisposableEffect(id) { onDispose { vm.closeDoc() } }
     val doc = st.docText
-    val slides = st.docs.firstOrNull { it.id == id }?.isSlides == true
-    val unit = if (slides) "Slide" else "Page"
+    val info = st.docs.firstOrNull { it.id == id }
+    val unit = if (info?.isSlides == true) "Slide" else "Page"
+    var q by remember { mutableStateOf("") }
     val list = rememberLazyListState()
-    val current by remember { derivedStateOf { list.firstVisibleItemIndex + 1 } }
+    val parsed = remember(doc) { doc?.textPages?.map { it to parseBlocks(it.text) }.orEmpty() }
+    val shown = remember(parsed, q) { if (q.isBlank()) parsed else parsed.filter { it.first.text.contains(q, ignoreCase = true) } }
+    val current by remember { derivedStateOf { (list.firstVisibleItemIndex + 1).coerceAtMost(shown.size.coerceAtLeast(1)) } }
     Column(Modifier.fillMaxSize().background(BgGradient)) {
-        TopBar(doc?.title ?: "Document", onBack)
+        TopBar(doc?.title ?: info?.title ?: "Document", onBack)
         when {
             st.docLoading || doc == null -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Shimmer(Modifier.fillMaxWidth().height(24.dp)); Shimmer(Modifier.fillMaxWidth().height(180.dp)); Shimmer(Modifier.fillMaxWidth().height(180.dp))
             }
             else -> {
                 Column(Modifier.padding(horizontal = 16.dp)) {
-                    Text("$unit ${current.coerceAtMost(doc.pages.coerceAtLeast(1))} of ${doc.pages}", color = Muted, fontSize = 12.sp)
-                    ProgressBar(current / doc.textPages.size.coerceAtLeast(1).toFloat(), Modifier.fillMaxWidth().padding(vertical = 6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("${doc.docType.replace('_', ' ')} · ${doc.pages} ${unit.lowercase()}s", color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        info?.uploaderName?.let { Text("by $it", color = Blue, fontSize = 12.sp) }
+                    }
+                    OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(top = 6.dp), singleLine = true, placeholder = { Text("Search in this document") },
+                        leadingIcon = { Icon(Icons.Default.Search, null) }, shape = RoundedCornerShape(26.dp),
+                        trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Default.Close, "Clear") } })
+                    ProgressBar(current / shown.size.coerceAtLeast(1).toFloat(), Modifier.fillMaxWidth().padding(top = 8.dp))
                 }
                 LazyColumn(state = list, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    itemsIndexed(doc.textPages) { i, p ->
+                    if (shown.isEmpty()) item { EmptyState(Icons.Default.SearchOff, "No $unit contains \"$q\".") }
+                    itemsIndexed(shown, key = { _, x -> x.first.page }) { i, (p, blocks) ->
                         StaggerIn(i.coerceAtMost(3)) {
                             GlassCard(Modifier.fillMaxWidth()) {
-                                Chip("$unit ${p.page}")
-                                Spacer(Modifier.height(8.dp))
-                                if (p.text.isBlank()) Text("No readable text on this ${unit.lowercase()} (it may contain only images).", color = Muted, fontSize = 13.sp)
-                                else Text(p.text, fontSize = 14.sp, lineHeight = 21.sp, color = Ink)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Chip("$unit ${p.page} of ${doc.pages}", bg = BlueSoft, fg = Blue)
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                if (blocks.isEmpty()) Text("No readable text on this ${unit.lowercase()} (it may contain only images).", color = Muted, fontSize = 13.sp)
+                                blocks.forEachIndexed { bi, b ->
+                                    when (b) {
+                                        is Block.Heading -> Text(b.text, fontWeight = FontWeight.Bold, fontSize = if (bi == 0) 18.sp else 15.sp, color = if (bi == 0) BlueDark else Ink,
+                                            modifier = Modifier.padding(top = if (bi == 0) 0.dp else 12.dp, bottom = 6.dp))
+                                        is Block.Bullet -> Row(Modifier.padding(start = (b.level * 16).dp, bottom = 5.dp)) {
+                                            Text("\u2022", color = Blue, fontWeight = FontWeight.Bold, modifier = Modifier.width(16.dp))
+                                            Text(b.text, fontSize = 14.sp, lineHeight = 20.sp, color = Ink)
+                                        }
+                                        is Block.Para -> Text(b.text, fontSize = 14.sp, lineHeight = 21.sp, color = Ink, modifier = Modifier.padding(bottom = 8.dp))
+                                    }
+                                }
                             }
                         }
                     }

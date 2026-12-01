@@ -99,6 +99,7 @@ class ProfilePatch(BaseModel):
     research: Optional[list[str]] = None
     experience_years: Optional[int] = None
     subjects: Optional[list[str]] = None
+    cabin: Optional[str] = None
 
     @field_validator("phone")
     @classmethod
@@ -154,6 +155,7 @@ class DriveIn(BaseModel):
 class AskIn(BaseModel):
     question: str
     session_id: Optional[str] = None
+    document_id: Optional[str] = None  # ground the answer in one of the user's own uploads
 
 
 class QuizIn(BaseModel):
@@ -189,3 +191,34 @@ class NoticeIn(BaseModel):
     body: str = ""
     deadline: Optional[str] = None  # YYYY-MM-DD, used as due date for suggested tasks
     kind: Literal["notice", "drive", "document"] = "notice"
+
+
+TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+class MeetingIn(BaseModel):
+    teacher_id: str
+    date: str  # YYYY-MM-DD
+    time: str  # HH:MM (24h)
+    purpose: str = ""
+
+    @field_validator("time")
+    @classmethod
+    def _t(cls, v):
+        if not TIME_RE.match(v):
+            raise ValueError("time must be HH:MM (24h)")
+        return v
+
+
+class MeetingPatch(BaseModel):
+    status: Literal["Accepted", "Declined", "Cancelled"]
+    date: Optional[str] = None
+    time: Optional[str] = None
+    note: str = ""
+
+    @field_validator("time")
+    @classmethod
+    def _t(cls, v):
+        if v is not None and not TIME_RE.match(v):
+            raise ValueError("time must be HH:MM (24h)")
+        return v

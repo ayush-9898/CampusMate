@@ -58,7 +58,7 @@ fun HomeScreen(vm: AppViewModel, st: UiState, go: (String) -> Unit) {
     LazyColumn(Modifier.fillMaxSize().background(BgGradient), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 90.dp)) {
         item {
             Row(Modifier.statusBarsPadding().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.School, null, tint = Blue); Spacer(Modifier.width(6.dp))
+                androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(com.campusmate.ai.R.drawable.app_logo), null, Modifier.size(30.dp).clip(CircleShape)); Spacer(Modifier.width(8.dp))
                 Text("CampusMate AI", color = Blue, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 NotificationBell(st.notifs?.unread ?: 0) { go("notifications") }
             }
@@ -88,13 +88,58 @@ fun HomeScreen(vm: AppViewModel, st: UiState, go: (String) -> Unit) {
                     }
                 }
             }
+            val nextMeeting = st.meetings.filter { it.status == "Accepted" && (daysUntil(it.date) ?: -1) >= 0 }.minWithOrNull(compareBy({ it.date }, { it.time }))
+            nextMeeting?.let { m ->
+                item {
+                    StaggerIn(0) {
+                        Spacer(Modifier.height(10.dp))
+                        GlassCard(Modifier.fillMaxWidth(), onClick = { go("meetings") }) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(GreenSoft), Alignment.Center) { Icon(Icons.Default.EventAvailable, null, tint = Green) }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("Next meeting · ${m.teacherName}", fontWeight = FontWeight.Bold, maxLines = 1)
+                                    Text("${prettyDate(m.date)} at ${prettyTime(m.time)}${m.cabin?.takeIf { it.isNotBlank() }?.let { " · Cabin $it" } ?: ""}", color = Muted, fontSize = 12.sp)
+                                }
+                                Icon(Icons.Default.ChevronRight, null, tint = Muted)
+                            }
+                        }
+                    }
+                }
+            }
             item { SectionTitle("YOUR STATUS") }
             item {
                 StaggerIn(1) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         StatTile(Icons.Default.BusinessCenter, Blue, BlueSoft, h.drives, "Drives", Modifier.weight(1f)) { go("placements") }
                         StatTile(Icons.Default.CheckCircle, Purple, PurpleSoft, h.tasks, "Tasks", Modifier.weight(1f)) { go("tasks") }
-                        StatTile(Icons.Default.CalendarMonth, Orange, OrangeSoft, h.deadlines, "Deadlines", Modifier.weight(1f)) { go("tasks") }
+                        StatTile(Icons.Default.CalendarMonth, Orange, OrangeSoft, h.deadlines, "Deadlines", Modifier.weight(1f)) { go("deadlines") }
+                    }
+                }
+            }
+            item {
+                StaggerIn(2) {
+                    Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        QuickAction(Icons.Default.Checklist, "Tasks", Purple, PurpleSoft) { go("tasks") }
+                        QuickAction(Icons.Default.PersonSearch, "Faculty", Blue, BlueSoft) { go("faculty") }
+                        QuickAction(Icons.Default.FolderOpen, "Library", Orange, OrangeSoft) { go("documents") }
+                        QuickAction(Icons.Default.EventAvailable, "Meetings", Green, GreenSoft) { go("meetings") }
+                    }
+                }
+            }
+            item {
+                StaggerIn(2) {
+                    Spacer(Modifier.height(12.dp))
+                    GlassCard(Modifier.fillMaxWidth(), onClick = { go("faculty") }) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(BlueSoft), Alignment.Center) { Icon(Icons.Default.PersonSearch, null, tint = Blue) }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Find a teacher", fontWeight = FontWeight.Bold)
+                                Text("See cabin locations and request a meeting", color = Muted, fontSize = 12.sp)
+                            }
+                            Icon(Icons.Default.ChevronRight, null, tint = Muted)
+                        }
                     }
                 }
             }
@@ -123,9 +168,7 @@ fun HomeScreen(vm: AppViewModel, st: UiState, go: (String) -> Unit) {
             }
             item { SectionTitle("LATEST NOTICES", if (st.notices.isNotEmpty()) "See all" else null) { go("notices") } }
             if (st.notices.isEmpty()) item { Text("No notices yet.", color = Muted, fontSize = 13.sp) }
-            itemsIndexed(st.notices.take(2), key = { _, n -> "n" + n.id }) { i, n ->
-                StaggerIn(i) { NoticeCard(n, Modifier.padding(bottom = 8.dp), onClick = { go("notices") }) }
-            }
+            if (st.notices.isNotEmpty()) item { NoticePager(st.notices) { go("notices") } }
             item { SectionTitle("AI STUDY LAB") }
             item {
                 StaggerIn(3) {
@@ -141,6 +184,14 @@ fun HomeScreen(vm: AppViewModel, st: UiState, go: (String) -> Unit) {
                 StaggerIn(i) { DocRow(d) { go("doc/${d.id}") } }
             }
         }
+    }
+}
+
+@Composable
+private fun QuickAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, tint: Color, bg: Color, onClick: () -> Unit) {
+    Column(Modifier.bounceClick(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(54.dp).clip(RoundedCornerShape(18.dp)).background(bg), Alignment.Center) { Icon(icon, label, tint = tint, modifier = Modifier.size(26.dp)) }
+        Spacer(Modifier.height(4.dp)); Text(label, fontSize = 11.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -197,7 +248,10 @@ private fun DriveCard(vm: AppViewModel, d: Drive, student: Boolean, openPlan: (S
     GlassCard(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             CompanyLogo(d.company, 42); Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) { Text("${d.company} ${d.title}", fontWeight = FontWeight.Bold); Text(d.category, color = Muted, fontSize = 12.sp) }
+            Column(Modifier.weight(1f)) {
+                Text("${d.company} ${d.title}", fontWeight = FontWeight.Bold)
+                Text(listOfNotNull(d.category, d.by?.let { "Posted by $it" }).joinToString(" · "), color = Muted, fontSize = 12.sp)
+            }
             if (student && d.eligible != null) Chip(if (d.eligible) "Eligible" else "Not eligible",
                 bg = if (d.eligible) GreenSoft else Color(0xFFFFE8E8), fg = if (d.eligible) Green else Red)
         }

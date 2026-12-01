@@ -52,21 +52,30 @@ private fun LabCard(icon: androidx.compose.ui.graphics.vector.ImageVector, tint:
 }
 
 // ===================================================================== chat
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(vm: AppViewModel, st: UiState, onBack: () -> Unit) {
     var text by remember { mutableStateOf("") }
+    var showHistory by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
+    val attach = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::attachToChat) }
+    LaunchedEffect(Unit) { vm.loadSessions() }
     LaunchedEffect(st.chat.size, st.thinking) { if (st.chat.isNotEmpty()) list.animateScrollToItem(st.chat.size + 1) }
+    if (showHistory) ChatHistorySheet(vm, st) { showHistory = false }
     Column(Modifier.fillMaxSize().background(BgGradient).imePadding()) {
-        TopBar("Ask CampusMate AI", onBack) { IconButton({ vm.newChat() }) { Icon(Icons.Default.AddComment, "New chat", tint = Blue) } }
+        TopBar("Ask CampusMate AI", onBack) {
+            IconButton({ showHistory = true }) { Icon(Icons.Default.History, "Chat history", tint = Blue) }
+            IconButton({ vm.newChat() }) { Icon(Icons.Default.AddComment, "New chat", tint = Blue) }
+        }
         Row(Modifier.align(Alignment.CenterHorizontally).clip(RoundedCornerShape(50)).background(GreenSoft).padding(horizontal = 12.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.VerifiedUser, null, tint = Green, modifier = Modifier.size(14.dp)); Spacer(Modifier.width(5.dp))
-            Text("Grounded in university documents", color = Green, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            Text(if (st.chatDocTitle != null) "Grounded in your attached file" else "Grounded in university documents", color = Green, fontSize = 11.sp, fontWeight = FontWeight.Medium)
         }
         LazyColumn(Modifier.weight(1f), state = list, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (st.chat.isEmpty()) item {
-                EmptyState(Icons.Default.SmartToy, "Ask about placement rules, exams, fees or any campus policy.\nEvery answer cites its source page.")
+                EmptyState(Icons.Default.SmartToy, "Ask about placement rules, exams, fees or any campus policy,\nor attach your own PDF / PPT notes with the clip.\nEvery answer cites its source page.")
             }
             itemsIndexed(st.chat) { _, m -> Bubble(m) }
             if (st.thinking) item { Row { Avatar(null, 30.dp); Spacer(Modifier.width(8.dp)); GlassCard { TypingDots() } } }
@@ -79,11 +88,51 @@ fun ChatScreen(vm: AppViewModel, st: UiState, onBack: () -> Unit) {
                 }
             }
         }
+        Box(Modifier.fillMaxWidth()) { ErrorBanner(st.error) { vm.clearMessages() }; InfoBanner(st.info) { vm.clearMessages() } }
+        AnimatedVisibility(st.chatDocTitle != null) {
+            Row(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(50)).background(BlueSoft).padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.AttachFile, null, tint = Blue, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
+                Text("Chatting about: ${st.chatDocTitle ?: ""}", color = Blue, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 240.dp))
+                IconButton({ vm.detachChatDoc() }, Modifier.size(28.dp)) { Icon(Icons.Default.Close, "Remove file", tint = Blue, modifier = Modifier.size(16.dp)) }
+            }
+        }
         Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(text, { text = it }, Modifier.weight(1f), placeholder = { Text("Ask a question...") }, shape = RoundedCornerShape(26.dp), maxLines = 3)
+            IconButton({ if (!st.busy) attach.launch(DOC_MIMES) }) {
+                if (st.busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp) else Icon(Icons.Default.AttachFile, "Attach a file", tint = Blue)
+            }
+            OutlinedTextField(text, { text = it }, Modifier.weight(1f), placeholder = { Text(if (st.chatDocTitle != null) "Ask about your file..." else "Ask a question...") }, shape = RoundedCornerShape(26.dp), maxLines = 3)
             Spacer(Modifier.width(8.dp))
             Box(Modifier.size(52.dp).clip(CircleShape).background(PrimaryGradient).bounceClick(text.isNotBlank() && !st.thinking) { vm.ask(text.trim()); text = "" }, Alignment.Center) {
                 Icon(Icons.Default.Send, "Send", tint = Color.White)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChatHistorySheet(vm: AppViewModel, st: UiState, onClose: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onClose) {
+        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+            Text("Chat history", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            if (st.chatSessions.isEmpty()) Text("No saved chats yet. Your conversations appear here.", color = Muted, fontSize = 13.sp)
+            LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                itemsIndexed(st.chatSessions, key = { _, s -> s.id }) { _, s ->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { vm.openSession(s.id); onClose() }.padding(vertical = 10.dp, horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(if (s.documentTitle != null) Icons.Default.AttachFile else Icons.Default.ChatBubbleOutline, null, tint = Blue)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(s.title, fontWeight = FontWeight.Medium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            Text(listOfNotNull("${s.count / 2} questions", s.documentTitle?.let { "on $it" }, s.createdAt.take(10).takeIf { it.isNotBlank() }).joinToString(" · "),
+                                color = Muted, fontSize = 11.sp)
+                        }
+                        IconButton({ vm.deleteSession(s.id) }) { Icon(Icons.Default.Delete, "Delete chat", tint = Muted) }
+                    }
+                }
             }
         }
     }
@@ -173,7 +222,7 @@ private fun PracticeHome(vm: AppViewModel, st: UiState) {
                 Column {
                     Text("Weak topics", fontWeight = FontWeight.Bold, color = Orange)
                     if (st.weak.isEmpty()) Text("Take a quiz to find them.", color = Muted, fontSize = 12.sp)
-                    st.weak.take(3).forEach { Text("${it.topic} · review page ${it.page}", fontSize = 12.sp) }
+                    st.weak.take(3).forEach { Text("• ${it.topic}", fontSize = 12.sp) }
                 }
             }
         }
@@ -214,7 +263,7 @@ private fun ResultView(vm: AppViewModel, st: UiState) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ProgressRing(a.percent, 96.dp, 10.dp, "Score"); Spacer(Modifier.width(16.dp))
                 Column { Text("${a.score} / ${a.total} correct", style = MaterialTheme.typography.titleMedium)
-                    a.weak.forEach { Text("Review ${it.topic} · page ${it.page}", color = Orange, fontSize = 12.sp) } }
+                    a.weak.forEach { Text("Review: ${it.topic}", color = Orange, fontSize = 12.sp) } }
             }
         }
         a.results.forEachIndexed { i, r ->

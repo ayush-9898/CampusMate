@@ -79,7 +79,7 @@ fun RoomsScreen(vm: AppViewModel, st: UiState) {
 
 // ===================================================================== tasks
 @Composable
-fun TasksScreen(vm: AppViewModel, st: UiState, onBack: () -> Unit, openNotifs: () -> Unit, openNotices: () -> Unit = {}) {
+fun TasksScreen(vm: AppViewModel, st: UiState, onBack: () -> Unit, openNotifs: () -> Unit) {
     val t = st.tasks
     var adding by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf("All") }
@@ -87,17 +87,11 @@ fun TasksScreen(vm: AppViewModel, st: UiState, onBack: () -> Unit, openNotifs: (
     val doneCount = t?.items.orEmpty().count { it.status == "Completed" }
     Box(Modifier.fillMaxSize().background(BgGradient)) {
         LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 100.dp)) {
-            item { TopBar("Tasks & notices", onBack) { NotificationBell(st.notifs?.unread ?: 0, openNotifs) } }
+            item { TopBar("Tasks", onBack) { NotificationBell(st.notifs?.unread ?: 0, openNotifs) } }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     StatTile(Icons.Default.Schedule, Orange, OrangeSoft, t?.pending ?: 0, "Pending", Modifier.weight(1f))
                     StatTile(Icons.Default.CheckCircle, Green, GreenSoft, t?.completed ?: 0, "Completed", Modifier.weight(1f))
-                }
-            }
-            if (st.notices.isNotEmpty()) {
-                item { SectionTitle("Notices", "See all") { openNotices() } }
-                itemsIndexed(st.notices.take(2), key = { _, n -> "n" + n.id }) { i, n ->
-                    StaggerIn(i) { NoticeCard(n, Modifier.padding(bottom = 8.dp), onClick = { openNotices() }) }
                 }
             }
             if (st.proposals.isNotEmpty()) item {
@@ -199,6 +193,7 @@ fun NotificationsScreen(vm: AppViewModel, st: UiState, onBack: () -> Unit) {
                         "drive" -> Icons.Default.BusinessCenter to Blue
                         "document" -> Icons.Default.Description to Purple
                         "deadline" -> Icons.Default.AlarmOn to Orange
+                        "meeting" -> Icons.Default.Event to Orange
                         else -> Icons.Default.Campaign to Green
                     }
                     GlassCard(Modifier.fillMaxWidth(), onClick = { vm.markRead(n.id) }) {
@@ -207,6 +202,7 @@ fun NotificationsScreen(vm: AppViewModel, st: UiState, onBack: () -> Unit) {
                             Column(Modifier.weight(1f)) {
                                 Text(n.title, fontWeight = if (n.read) FontWeight.Normal else FontWeight.Bold)
                                 Text(n.body, color = Muted, fontSize = 12.sp)
+                                n.by?.takeIf { it.isNotBlank() }?.let { Text(if (n.kind == "meeting") "From $it" else "Posted by $it", color = Blue, fontSize = 11.sp, fontWeight = FontWeight.Medium) }
                             }
                             if (!n.read) Box(Modifier.size(9.dp).pulse().clip(CircleShape).background(Blue))
                         }
@@ -252,6 +248,7 @@ fun ProfileScreen(vm: AppViewModel, st: UiState, onEdit: () -> Unit) {
                 InfoRow(Icons.Default.Badge, "Professional record", listOfNotNull(u.employeeId, u.qualification,
                     u.experienceYears?.let { "$it ${if (it == 1) "yr" else "yrs"} experience" }).joinToString(" · "))
                 InfoRow(Icons.Default.MenuBook, "Subjects taught", u.subjects?.joinToString(", ") ?: "Add subjects")
+                InfoRow(Icons.Default.Place, "Cabin / seating", u.cabin?.takeIf { it.isNotBlank() } ?: "Add your cabin so students can find you")
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -281,6 +278,7 @@ fun EditProfileScreen(vm: AppViewModel, st: UiState, onBack: () -> Unit) {
     var backlogs by remember { mutableStateOf((u.backlogs ?: 0).toString()) }
     var reappears by remember { mutableStateOf((u.reappears ?: 0).toString()) }
     var experience by remember { mutableStateOf(u.experienceYears?.toString() ?: "") }
+    var cabin by remember { mutableStateOf(u.cabin ?: "") }
     var skills by remember { mutableStateOf(u.skills?.joinToString(", ") ?: "") }
     var github by remember { mutableStateOf(u.github ?: "") }
     var linkedin by remember { mutableStateOf(u.linkedin ?: "") }
@@ -304,6 +302,7 @@ fun EditProfileScreen(vm: AppViewModel, st: UiState, onBack: () -> Unit) {
             } else {
                 Field(designation, { designation = it }, "Designation"); Field(qualification, { qualification = it }, "Highest qualification")
                 Field(experience, { experience = it.filter(Char::isDigit).take(2) }, "Years of experience", keyboard = androidx.compose.ui.text.input.KeyboardType.Number)
+                Field(cabin, { cabin = it }, "Cabin no. (e.g. 33-201 cabin 2)", leading = Icons.Default.Place)
                 Field(subjects, { subjects = it }, "Subjects taught (comma separated)")
             }
             Spacer(Modifier.height(8.dp))
@@ -316,7 +315,7 @@ fun EditProfileScreen(vm: AppViewModel, st: UiState, onBack: () -> Unit) {
                         linkedin = linkedin.ifBlank { null }, portfolio = portfolio.ifBlank { null })
                     else PatchBody(fullName = name.trim(), phone = phone.takeIf { it.isNotBlank() }?.let(Validate::normalizePhone), department = dept.trim(),
                         designation = designation.ifBlank { null }, qualification = qualification.ifBlank { null }, subjects = list(subjects),
-                        experienceYears = experience.toIntOrNull()),
+                        experienceYears = experience.toIntOrNull(), cabin = cabin.trim().ifBlank { null }),
                     onBack)
             }
         }

@@ -35,9 +35,15 @@ def extract_pptx(path: Path) -> list[str]:
     pages = []
     for slide in Presentation(str(path)).slides:
         parts = []
+        title = slide.shapes.title.text_frame.text.strip() if slide.shapes.title is not None and slide.shapes.title.has_text_frame else ""
+        if title:
+            parts.append(title)
         for shape in slide.shapes:
-            if shape.has_text_frame:
-                parts.append(shape.text_frame.text)
+            if shape.has_text_frame and not (slide.shapes.title is not None and shape.shape_id == slide.shapes.title.shape_id):
+                for para in shape.text_frame.paragraphs:
+                    txt = "".join(r.text for r in para.runs).strip()
+                    if txt:
+                        parts.append(("    " * para.level) + "\u2022 " + txt if len(txt) < 200 else txt)
             if getattr(shape, "has_table", False) and shape.has_table:
                 for row in shape.table.rows:
                     parts.append(" | ".join(c.text for c in row.cells))
@@ -47,10 +53,25 @@ def extract_pptx(path: Path) -> list[str]:
     return pages
 
 
+def clean_page(text: str) -> str:
+    """Tidy whitespace but keep line breaks, so headings, bullets and paragraphs survive for the reader."""
+    lines = [re.sub(r"[ \t\u00a0]+", " ", ln).strip() for ln in text.replace("\r", "").split("\n")]
+    out, blank = [], 0
+    for ln in lines:
+        if not ln:
+            blank += 1
+            if blank == 1 and out:
+                out.append("")
+            continue
+        blank = 0
+        out.append(ln)
+    return "\n".join(out).strip()
+
+
 def chunk_pages(pages: list[str], size: int = 700) -> list[dict]:
     chunks = []
     for pno, text in enumerate(pages, start=1):
-        text = re.sub(r"\s+", " ", text).strip()
+        text = clean_page(text)
         for i in range(0, len(text), size):
             piece = text[i : i + size]
             if piece:
@@ -126,8 +147,8 @@ def doc_pages(d: dict) -> list[str]:
     return ["".join(by_page.get(i, [])) for i in range(1, n + 1)]
 
 
-def retrieve(question: str, role: str, k: int = 4) -> list[dict]:
-    docs = [d for d in get_store().list("documents") if visible(d, role)]
+def retrieve(question: str, role: str, k: int = 4, only: Optional[dict] = None) -> list[dict]:
+    docs = [only] if only else [d for d in get_store().list("documents") if visible(d, role)]
     q = tokens(question)
     if not q:
         return []
@@ -182,11 +203,12 @@ def gemini_json(prompt: str):
         return None
 
 
-def answer(question: str, role: str) -> dict:
-    hits = retrieve(question, role)
+def answer(question: str, role: str, only: Optional[dict] = None) -> dict:
+    hits = retrieve(question, role, only=only)
     if not hits:
-        return {"answer": "I couldn't find this in the official university documents, so I can't answer reliably. "
-                          "Please check with the administration office.",
+        where = f'the attached document "{only["title"]}"' if only else "the official university documents"
+        return {"answer": f"I couldn't find this in {where}, so I can't answer reliably. "
+                          + ("Try rephrasing, or ask about something covered in the file." if only else "Please check with the administration office."),
                 "grounded": False, "sources": [], "followups": ["Show available documents", "Placement eligibility rules"]}
     ctx = "\n\n".join(f"[{h['title']} - Page {h['page']}] {h['text']}" for h in hits)
     prompt = ("Answer ONLY from the context below. If the context lacks the answer, say you don't know. "

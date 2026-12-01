@@ -40,6 +40,7 @@ data class User(
     val qualification: String? = null,
     val subjects: List<String>? = null,
     @SerializedName("experience_years") val experienceYears: Int? = null,
+    val cabin: String? = null,
 )
 
 data class Session(val token: String, val user: User)
@@ -60,6 +61,7 @@ data class Drive(
     val description: String = "",
     @SerializedName("max_backlogs") val maxBacklogs: Int? = null,
     @SerializedName("max_reappears") val maxReappears: Int? = null,
+    @SerializedName("created_by_name") val by: String? = null,
 )
 
 data class Registration(
@@ -71,19 +73,27 @@ data class PlanTopic(val id: String, val week: Int, val topic: String, val done:
 data class Plan(val topics: List<PlanTopic>, val readiness: Int)
 
 data class Source(@SerializedName("doc_id") val docId: String, val title: String, val page: Int)
-data class AskBody(val question: String, @SerializedName("session_id") val sessionId: String? = null)
+data class AskBody(val question: String, @SerializedName("session_id") val sessionId: String? = null,
+                   @SerializedName("document_id") val documentId: String? = null)
 data class AskResponse(
     @SerializedName("session_id") val sessionId: String, val answer: String, val grounded: Boolean,
     val sources: List<Source>, val followups: List<String>,
+    @SerializedName("document_id") val documentId: String? = null,
+    @SerializedName("document_title") val documentTitle: String? = null,
 )
 data class ChatMsg(val role: String, val text: String, val sources: List<Source>? = null)
-data class ChatSession(val id: String, val title: String, val count: Int)
-data class ChatFull(val id: String, val messages: List<ChatMsg>)
+data class ChatSession(val id: String, val title: String, val count: Int,
+                       @SerializedName("created_at") val createdAt: String = "",
+                       @SerializedName("document_title") val documentTitle: String? = null)
+data class ChatFull(val id: String, val messages: List<ChatMsg>,
+                    @SerializedName("document_id") val documentId: String? = null,
+                    @SerializedName("document_title") val documentTitle: String? = null)
 
 data class Doc(
     val id: String, val title: String,
     @SerializedName("doc_type") val docType: String, val pages: Int,
     val audience: String? = null, val filename: String? = null,
+    @SerializedName("uploader_name") val uploaderName: String? = null,
 ) {
     val isSlides: Boolean get() = filename?.lowercase()?.endsWith(".pptx") == true
     val isPersonal: Boolean get() = audience == "private" }
@@ -95,7 +105,7 @@ data class DocText(val id: String, val title: String, @SerializedName("doc_type"
 data class Notice(
     val id: String, val title: String, val body: String = "", val kind: String = "notice",
     val deadline: String? = null, @SerializedName("days_left") val daysLeft: Int? = null,
-    @SerializedName("created_at") val createdAt: String = "",
+    @SerializedName("created_at") val createdAt: String = "", val by: String? = null,
 )
 
 data class QuizBody(
@@ -115,6 +125,26 @@ data class Attempt(
 )
 data class AttemptSummary(val average: Int, @SerializedName("weak_topics") val weak: List<WeakTopic>)
 
+data class Teacher(
+    val id: String, @SerializedName("full_name") val fullName: String? = null, val department: String? = null,
+    val designation: String? = null, val cabin: String? = null, val subjects: List<String>? = null,
+    @SerializedName("experience_years") val experienceYears: Int? = null, val qualification: String? = null,
+    @SerializedName("photo_url") val photoUrl: String? = null,
+    @SerializedName("institutional_email") val email: String? = null,
+)
+data class Meeting(
+    val id: String, @SerializedName("student_name") val studentName: String = "",
+    @SerializedName("teacher_id") val teacherId: String = "", @SerializedName("teacher_name") val teacherName: String = "",
+    val cabin: String? = null, val date: String = "", val time: String = "", val purpose: String = "",
+    val status: String = "Pending", val note: String = "",
+)
+data class MeetingBody(@SerializedName("teacher_id") val teacherId: String, val date: String, val time: String, val purpose: String)
+data class MeetingPatchBody(val status: String, val date: String? = null, val time: String? = null, val note: String = "")
+data class DeadlineItem(
+    val id: String, val kind: String, val title: String, val due: String,
+    @SerializedName("days_left") val daysLeft: Int, val detail: String = "",
+)
+
 data class Room(val id: String, val title: String, val role: String)
 data class RoomMsg(
     val id: String, val sender: String, val role: String, val text: String,
@@ -128,7 +158,7 @@ data class TaskBody(val title: String, val due: String? = null, val priority: St
 data class StatusBody(val status: String)
 data class Proposal(val id: String, val title: String, val due: String?, val priority: String)
 
-data class Notif(val id: String, val title: String, val body: String, val kind: String, val read: Boolean)
+data class Notif(val id: String, val title: String, val body: String, val kind: String, val read: Boolean, val by: String? = null)
 data class Notifs(val unread: Int, val items: List<Notif>)
 
 data class Home(
@@ -147,6 +177,7 @@ data class PatchBody(
     @SerializedName("institutional_email") val institutionalEmail: String? = null,
     val qualification: String? = null, val subjects: List<String>? = null,
     @SerializedName("experience_years") val experienceYears: Int? = null,
+    val cabin: String? = null,
 )
 data class PhotoResp(@SerializedName("photo_url") val photoUrl: String)
 data class NoticeBody(val title: String, val body: String, val kind: String = "notice", val deadline: String? = null)
@@ -188,6 +219,11 @@ interface Api {
     @GET("documents") suspend fun documents(): List<Doc>
     @GET("documents/{id}/pages") suspend fun docPages(@Path("id") id: String): DocText
     @GET("notices") suspend fun notices(): List<Notice>
+    @GET("deadlines") suspend fun deadlines(): List<DeadlineItem>
+    @GET("teachers") suspend fun teachers(@Query("q") q: String?): List<Teacher>
+    @GET("meetings") suspend fun meetings(): List<Meeting>
+    @POST("meetings") suspend fun requestMeeting(@Body b: MeetingBody): Meeting
+    @PATCH("meetings/{id}") suspend fun updateMeeting(@Path("id") id: String, @Body b: MeetingPatchBody): Meeting
     @DELETE("notices/{id}") suspend fun deleteNotice(@Path("id") id: String): Map<String, Any>
     @POST("chat/ask") suspend fun ask(@Body b: AskBody): AskResponse
     @GET("chat/sessions") suspend fun sessions(): List<ChatSession>
@@ -255,7 +291,7 @@ fun Throwable.friendly(): String = when (this) {
         when (val c = code()) {
             401 -> detail ?: "Incorrect email or password, or your session has expired. Please sign in again."
             403 -> detail ?: "You don't have permission to do that."
-            404 -> detail ?: "We couldn't find what you were looking for."
+            404 -> detail?.takeIf { !it.equals("Not Found", true) } ?: "This feature isn't available on the server yet. Please try again after the next server update."
             409 -> detail ?: "This already exists. Try signing in instead."
             413 -> "That file is too large. Please choose a smaller one."
             422 -> detail ?: "Some details look invalid. Please check and try again."

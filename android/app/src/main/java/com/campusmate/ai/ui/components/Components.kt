@@ -294,6 +294,44 @@ fun DateField(value: String, onChange: (String) -> Unit, label: String, modifier
     }
 }
 
+/** Read-only field that opens a clock dialog. Value is 24h `HH:MM` (what the API expects) or empty. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TimeField(value: String, onChange: (String) -> Unit, label: String, modifier: Modifier = Modifier, error: String? = null) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        OutlinedTextField(
+            value, {}, Modifier.fillMaxWidth(), readOnly = true, singleLine = true, label = { Text(label) },
+            isError = error != null, shape = RoundedCornerShape(16.dp),
+            supportingText = error?.let { { Text(it, color = Red) } },
+            leadingIcon = { Icon(Icons.Default.Schedule, null) }, placeholder = { Text("Tap to pick a time") },
+        )
+        Box(Modifier.matchParentSize().clickable { open = true })
+    }
+    if (open) {
+        val parts = value.split(":")
+        val state = rememberTimePickerState(parts.getOrNull(0)?.toIntOrNull() ?: 10, parts.getOrNull(1)?.toIntOrNull() ?: 0, is24Hour = false)
+        AlertDialog(
+            onDismissRequest = { open = false },
+            confirmButton = { TextButton({ onChange("%02d:%02d".format(state.hour, state.minute)); open = false }) { Text("OK") } },
+            dismissButton = { TextButton({ open = false }) { Text("Cancel") } },
+            text = { TimePicker(state) },
+        )
+    }
+}
+
+/** "14:30" -> "2:30 PM" for display. */
+fun prettyTime(t: String): String {
+    val h = t.substringBefore(":").toIntOrNull() ?: return t
+    val m = t.substringAfter(":", "00")
+    return "${if (h % 12 == 0) 12 else h % 12}:$m ${if (h < 12) "AM" else "PM"}"
+}
+
+/** "2026-12-05" -> "05 Dec 2026". */
+fun prettyDate(d: String): String = runCatching {
+    java.time.LocalDate.parse(d).format(java.time.format.DateTimeFormatter.ofPattern("EEE, dd MMM yyyy"))
+}.getOrDefault(d)
+
 @Composable
 fun TopBar(title: String, onBack: (() -> Unit)? = null, trailing: @Composable RowScope.() -> Unit = {}) {
     Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {

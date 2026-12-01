@@ -63,9 +63,8 @@ fun AuthScreen(vm: AppViewModel, st: UiState) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).statusBarsPadding().imePadding().padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.height(24.dp))
-            Box(Modifier.size(84.dp).clip(RoundedCornerShape(26.dp)).background(PrimaryGradient).floating(), Alignment.Center) {
-                Icon(Icons.Default.School, null, tint = Color.White, modifier = Modifier.size(46.dp))
-            }
+            androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(com.campusmate.ai.R.drawable.app_logo), "CampusMate AI",
+                Modifier.size(92.dp).clip(androidx.compose.foundation.shape.CircleShape).floating())
             Spacer(Modifier.height(14.dp))
             Text("CampusMate AI", style = MaterialTheme.typography.titleLarge, color = BlueDark)
             Text("Your campus companion & placement coach", color = Muted, fontSize = 13.sp)
@@ -164,6 +163,7 @@ fun ProfileCreationScreen(vm: AppViewModel, st: UiState) {
     var subjects by remember { mutableStateOf(u.subjects?.joinToString(", ") ?: "") }
     var reappears by remember { mutableStateOf((u.reappears ?: 0).toString()) }
     var experience by remember { mutableStateOf(u.experienceYears?.toString() ?: "") }
+    var cabin by remember { mutableStateOf(u.cabin ?: "") }
     var tried by remember { mutableStateOf(false) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> uri?.let { vm.uploadPhoto(it) } }
@@ -214,6 +214,7 @@ fun ProfileCreationScreen(vm: AppViewModel, st: UiState) {
                     Field(iemail, { iemail = it }, "Institutional email", keyboard = KeyboardType.Email,
                         error = if (tried) Validate.email(iemail) else null)
                     Field(experience, { experience = it.filter(Char::isDigit).take(2) }, "Years of experience", keyboard = KeyboardType.Number)
+                    Field(cabin, { cabin = it }, "Cabin no. (e.g. 33-201 cabin 2)", leading = Icons.Default.Place)
                     Field(subjects, { subjects = it }, "Subjects taught (comma separated)")
                 }
             } }
@@ -230,7 +231,7 @@ fun ProfileCreationScreen(vm: AppViewModel, st: UiState) {
                         cgpa = cgpa.toDouble(), backlogs = backlogs.toIntOrNull() ?: 0, reappears = reappears.toIntOrNull() ?: 0, skills = list(skills), github = github.ifBlank { null })
                     else PatchBody(fullName = name.trim(), phone = Validate.normalizePhone(phone), department = dept.trim(),
                         employeeId = empId.trim(), designation = designation.trim(), institutionalEmail = iemail.trim(), subjects = list(subjects),
-                        experienceYears = experience.toIntOrNull() ?: 0)
+                        experienceYears = experience.toIntOrNull() ?: 0, cabin = cabin.trim().ifBlank { null })
                 )
             }
             Spacer(Modifier.height(24.dp))
